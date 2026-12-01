@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { TurnTracker, resolveTurn } from "../src/host/turn.js";
+import { TurnTracker, isBoardActivityTool, resolveTurn } from "../src/host/turn.js";
 
 const s1 = { header: { id: "session-1" } };
 const s2 = { header: { id: "session-2" } };
@@ -121,4 +121,43 @@ test("TurnTracker：activitiesSince 统计窗口内轮次与工具调用（B-32�
   tracker.record(s1, { type: "tool/call", data: { name: "write" }, time: 1000 });
   tracker.record(s1, { type: "tool/call", data: { name: "compass_status" }, time: 1100 });
   assert.deepEqual(tracker.activitiesSince("session-1", 0), { turns: 0, toolCalls: 1 });
+});
+
+test("isBoardActivityTool：只读/交互/待办不计，未列出的工具按活动计（v1.38 / B-64）", () => {
+  for (const name of ["read", "grep", "glob", "web_search", "web_fetch", "compass_status", "compass_read", "ask_user_question", "todo_write", "list_agents", "job_output", "job_list"]) {
+    assert.equal(isBoardActivityTool(name), false, `${name} 不应算板面活动`);
+  }
+  for (const name of ["write", "edit", "pwsh", "compass_plan", "compass_update", "mcp__server__do_thing"]) {
+    assert.equal(isBoardActivityTool(name), true, `${name} 应算板面活动`);
+  }
+  assert.equal(isBoardActivityTool(""), false);
+  assert.equal(isBoardActivityTool(null), false);
+});
+
+test("TurnTracker：活动轮按轮去重、纯读轮不计（v1.38 / B-64）", () => {
+  const tracker = new TurnTracker();
+  // 轮 1：纯读 ⇒ 不算活动轮
+  tracker.record(s1, { type: "turn/start", data: { turn: 1 }, time: 1000 });
+  tracker.record(s1, { type: "tool/call", data: { name: "read" }, time: 1100 });
+  tracker.record(s1, { type: "tool/call", data: { name: "grep" }, time: 1200 });
+  // 轮 2：两次写 ⇒ 只算 1 个活动轮
+  tracker.record(s1, { type: "turn/start", data: { turn: 2 }, time: 2000 });
+  tracker.record(s1, { type: "tool/call", data: { name: "write" }, time: 2100 });
+  tracker.record(s1, { type: "tool/call", data: { name: "compass_update" }, time: 2200 });
+  // 轮 3：只自查 ⇒ 不算
+  tracker.record(s1, { type: "turn/start", data: { turn: 3 }, time: 3000 });
+  tracker.record(s1, { type: "tool/call", data: { name: "compass_status" }, time: 3100 });
+
+  assert.equal(tracker.activityTurnsSince("session-1", 0), 1);
+  // 窗口从轮 2 之后开始 ⇒ 只剩轮 3（无活动）
+  assert.equal(tracker.activityTurnsSince("session-1", 2500), 0);
+  // 工具调用计数也只算活动工具
+  assert.deepEqual(tracker.activitiesSince("session-1", 0), { turns: 3, toolCalls: 2 });
+
+  // 插件中途加载：tool/call 没有所属轮（turn:null）⇒ 不计活动轮，但计入活动工具调用
+  const midLoad = new TurnTracker();
+  midLoad.record(s1, { type: "tool/call", data: { name: "write" }, time: 1000 });
+  assert.equal(midLoad.activityTurnsSince("session-1", 0), 0);
+  assert.deepEqual(midLoad.activitiesSince("session-1", 0), { turns: 0, toolCalls: 1 });
+  assert.equal(midLoad.activityTurnsSince("no-session", 0), 0);
 });

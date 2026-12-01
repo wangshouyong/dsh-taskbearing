@@ -461,7 +461,7 @@ function PinnedList({ items, onJump }) {
 }
 
 /** 清单行（B-40）：React.memo + 行签名，未变行跳过重渲染。 */
-const TreeRow = React.memo(function TreeRow({ row, expanded, onToggle, onOpenDetail, onDiscard, depth, currentSessionId, nowMs }) {
+const TreeRow = React.memo(function TreeRow({ row, expanded, onToggle, onOpenDetail, onDiscard, depth, currentSessionId, nowMs, showId }) {
   if (typeof window !== "undefined" && window.__DSH_COMPASS_PROFILE__) {
     // CDP 验收用行渲染计数（默认关闭，生产无副作用）
     window.__DSH_COMPASS_ROW_RENDERS__ = (window.__DSH_COMPASS_ROW_RENDERS__ ?? 0) + 1;
@@ -500,9 +500,10 @@ const TreeRow = React.memo(function TreeRow({ row, expanded, onToggle, onOpenDet
       "div",
       { className: "row-main", onClick: () => onOpenDetail(node.id), role: "button", tabIndex: 0, "aria-label": node.human_line },
       h("span", { className: `row-dot ${dotClass}`, title: `执行：${node.exec_state ?? "未开始"}` }),
-      h("span", { className: `row-text ${node.verdict_state === "已废弃" || node.verdict_state === "已替代" ? "struck" : ""}`, title: node.human_line },
+      h("span", { className: `row-text ${node.verdict_state === "已废弃" || node.verdict_state === "已替代" ? "struck" : ""}`, title: `${node.human_line}\n${node.id}` },
         node.human_line
       ),
+      showId ? h("span", { className: "row-id", title: node.id }, node.id) : null,
       counts ? h("span", { className: "row-counts" }, formatCounts(counts)) : null,
       dead ? h("span", { className: "row-dead", title: dead }, truncateLine(dead, 60)) : null
     ),
@@ -553,7 +554,7 @@ const TreeRow = React.memo(function TreeRow({ row, expanded, onToggle, onOpenDet
 }, areRowPropsEqual);
 
 /** 递归树。 */
-function TreeView({ rows, expanded, onToggle, onOpenDetail, onDiscard, currentSessionId, nowMs }) {
+function TreeView({ rows, expanded, onToggle, onOpenDetail, onDiscard, currentSessionId, nowMs, showId }) {
   if (rows.length === 0) return null;
   return h(
     "div",
@@ -564,6 +565,7 @@ function TreeView({ rows, expanded, onToggle, onOpenDetail, onDiscard, currentSe
         row,
         signature: row.signature,
         expanded,
+        showId,
         onToggle,
         onOpenDetail,
         onDiscard,
@@ -874,6 +876,9 @@ function DetailPanel({
   onNoteChange,
   onCopy,
   copied,
+  onCopyId,
+  idCopied,
+  idCopyFailed,
   pathTitles,
   getSessionLinkState,
   openSession,
@@ -945,7 +950,18 @@ function DetailPanel({
           "div",
           { className: "modal-title" },
           h("span", { className: "node-id" }, node.id),
-          h("span", null, node.title)
+          h("span", null, node.title),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "link-btn node-id-copy",
+              title: "复制任务 ID",
+              "aria-label": "复制任务 ID",
+              onClick: onCopyId
+            },
+            idCopied ? "已复制 ✓" : idCopyFailed ? "复制失败" : "复制 ID"
+          )
         ),
         h(
           "div",
@@ -1107,7 +1123,7 @@ function StatusBar({ lastUpdated, pollingOn, dirty, onRefresh, workspaceLabel, b
           "span",
           {
             className: "status-item board-behind",
-            title: "板面在最近这些轮次里没有更新；仅提示，不阻塞（B-32）"
+            title: "仅统计有工具活动（不含纯读/纯问答）的轮次；仅提示，不阻塞（B-32 / B-64）"
           },
           `板面 ${boardBehind} 轮未落板`
         )
@@ -1149,6 +1165,8 @@ export function CompassTab(props) {
   const [dirty, setDirty] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  // v1.39 / B-65：详情头部「复制 ID」的瞬时状态（idle / copied / failed），1.5s 后自动复位
+  const [idCopyStatus, setIdCopyStatus] = useState("idle");
   const [query, setQuery] = useState("");
   // v1.33 回收站：抽屉开关 / 操作中 / 抽屉内可见提示（不切整面板错误态）
   const [trashOpen, setTrashOpen] = useState(false);
@@ -1448,11 +1466,25 @@ useEffect(() => {
     [baselineCache, cwd]
   );
 
+  // v1.39 / B-65：复制节点 ID（剪贴板不可用/写入失败时按钮短暂显示「复制失败」，不静默）
+  const copyDetailId = useCallback(async (id) => {
+    if (!id) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(id);
+      setIdCopyStatus("copied");
+    } catch {
+      setIdCopyStatus("failed");
+    }
+    window.setTimeout(() => setIdCopyStatus("idle"), 1500);
+  }, []);
+
   const openDetail = useCallback(
     async (id) => {
       setDetailId(id);
       setDetail(null);
       setCopied(false);
+      setIdCopyStatus("idle");
       try {
         const data = await CompassApi.detail(cwd, id);
         setDetail(data);
@@ -1725,6 +1757,7 @@ useEffect(() => {
           ? h(TreeView, {
               rows,
               expanded,
+              showId: search.searching,
               onToggle,
               onOpenDetail: openDetail,
               onDiscard: discardNode,
@@ -1737,7 +1770,7 @@ useEffect(() => {
       lastUpdated: mtime ? new Date(mtime).toLocaleTimeString("zh-CN", { hour12: false }) : null,
       pollingOn: shouldPoll({ tabVisible, docVisible: document.visibilityState === "visible", editing }),
       dirty,
-      boardBehind: boardStatus?.turns_since_board_update ?? 0,
+      boardBehind: boardStatus?.turns_with_activity_since_board_update ?? boardStatus?.turns_since_board_update ?? 0,
       blocked: execCounts ? execCounts["已阻塞"] : 0,
       onRefresh: () => cwd && void loadTree(cwd)
     }),
@@ -1778,6 +1811,9 @@ useEffect(() => {
           onNoteChange,
           onCopy,
           copied,
+          onCopyId: () => copyDetailId(detailNode?.id ?? detailId),
+          idCopied: idCopyStatus === "copied",
+          idCopyFailed: idCopyStatus === "failed",
           pathTitles: detailPathTitles,
           getSessionLinkState: props.getSessionLinkState,
           openSession: props.openSession,

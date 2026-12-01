@@ -708,13 +708,16 @@ Suggested action: verify the real workspace structure with terminal or file tool
 |---|---|
 | `board_updated_at` | last write time of `tree.json` (ISO); `null` when uninitialised |
 | `current_turn` | current turn (only when the platform provides it, otherwise `null`) |
-| `turns_since_board_update` | turns started **after** the last board write in this session (only counted after the plugin instance started; historical turns before that count as 0, explained by `note`) |
-| `tool_calls_since_board_update` | tool calls observed in the same window (including reads, only as an "activity" signal; **excludes `compass_status` itself** to avoid self-counting) |
-| `suggest` | `"self_check"` (activity in the window) / `"fresh"` (no activity) |
+| `turns_since_board_update` | turns started **after** the last board write in this session (only counted after the plugin instance started; historical turns before that count as 0, explained by `note`). **Includes pure Q&A / read-only turns; reference only** |
+| `turns_with_activity_since_board_update` | turns in the same window that had **board activity** (≥1 board-activity tool call), de-duplicated per turn; pure Q&A / read-only turns do not count (v1.38 / B-64) |
+| `tool_calls_since_board_update` | **board-activity** tool calls in the same window (read-only tools do not count; semantics changed in v1.38); **excludes `compass_status` itself** to avoid self-counting |
+| `suggest` | `"self_check"` (activity turns > 0) / `"fresh"` (no activity turns) |
 | `health` | mechanical board self-check (facts, not judgement): `{duplicate_pairs:[{a,b,score}], open_task_count, threshold, missing_detail:{tasks,tasks_total,requirements,requirements_total}, stale_chains:{count,items}}`; `null` when uninitialised |
-| `note` | explanation of the counting rules (including "turns before start are not counted") and of health |
+| `note` | explanation of the counting rules (including "turns before start are not counted" and the difference between the two turn counters) and of health |
 
 **Constraints**: read-only (`tree` mtime plus turn/tool-call counters from `session/event`); does not change polling and writes no files.
+
+**Board-activity tools** (mechanical classification used only as an "activity" signal, never a semantic judgement): `read`, `grep`, `glob`, `web_search`, `web_fetch`, `compass_status`, `compass_read`, `ask_user_question`, `todo_write`, `list_agents`, `job_output`, `job_list` do **not** count; **any unlisted tool counts as activity** (conservative: prefer a redundant reminder). Changing this list is a contract change.
 
 ### 5.11 compass_move
 

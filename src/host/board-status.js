@@ -1,7 +1,9 @@
 /**
- * 板面新鲜度（B-32）：只读机械计数，不做语义判断。
- * 数据来源：tree.json 的 mtime + 本会话自该时间之后开始的轮次/工具调用（TurnTracker 内存窗口）。
+ * 板面新鲜度（B-32 / B-64）：只读机械计数，不做语义判断。
+ * 数据来源：tree.json 的 mtime + 本会话自该时间之后开始的轮次/板面活动工具调用（TurnTracker 内存窗口）。
  * v1.31 / B-62：health 增加「已执行但没有详情」的机械自检（旧校验只卡写入，无存量信号）。
+ * v1.38 / B-64：新增活动轮计数（纯问答/纯阅读轮不计），suggest 与 UI 改由它驱动；
+ *   旧字段 turns_since_board_update 保留（全部轮次），仅作参考。
  */
 
 import fsp from "node:fs/promises";
@@ -98,6 +100,8 @@ export async function computeBoardStatus(input) {
   }
   const since = mtimeMs || Date.now();
   const activity = turns?.activitiesSince?.(sessionId ?? null, since) ?? { turns: 0, toolCalls: 0 };
+  // v1.38 / B-64：活动轮 —— 有板面活动（非只读）的轮次数；纯问答轮不计
+  const activityTurns = turns?.activityTurnsSince?.(sessionId ?? null, since) ?? 0;
   const currentTurn = turns?.current?.(sessionId ?? null) ?? turns?.last?.(sessionId ?? null) ?? null;
   // v1.29 / B-60：板面健康自检（机械查重，只提示不判断）；v1.31 / B-62 增「已执行无详情」
   let health = null;
@@ -117,10 +121,11 @@ export async function computeBoardStatus(input) {
   return {
     board_updated_at: mtimeMs > 0 ? new Date(mtimeMs).toISOString() : null,
     current_turn: currentTurn,
+    turns_with_activity_since_board_update: activityTurns,
     turns_since_board_update: activity.turns,
     tool_calls_since_board_update: activity.toolCalls,
-    suggest: activity.turns > 0 || activity.toolCalls > 0 ? "self_check" : "fresh",
+    suggest: activityTurns > 0 ? "self_check" : "fresh",
     health,
-    note: "只统计本插件实例启动后收到的会话事件；启动前的历史轮次不计入。仅机械计数，是否该落板由 AI 判断；health 为机械自检（查重 + 已执行缺详情，非语义判断）。"
+    note: "只统计本插件实例启动后收到的会话事件；启动前的历史轮次不计入。turns_with_activity_since_board_update 只计有板面活动（非只读工具）的轮次，turns_since_board_update 为全部轮次（仅参考）。仅机械计数，是否该落板由 AI 判断；health 为机械自检（查重 + 已执行缺详情，非语义判断）。"
   };
 }

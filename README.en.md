@@ -43,6 +43,9 @@ Design principle: **people set the direction, the AI keeps the books, the board 
 - **Lifecycle management**: the settings dialog lists all local board data, detects orphaned original paths (project moved/deleted) and allows manual cleanup; it is **not a workspace switcher**.
 - **Local-first data**: everything lives in `$DSH_HOME/storages/compass/<workspace-name>-<hash>/`; no network upload.
 
+- **Step-level board-freshness reminder (B-64)**: when the AI forgets to write to the board, the plugin injects one mechanical reminder into **every step** of its context (counts only turns with tool activity — pure Q&A / read-only turns excluded; disappears once the board is written); it **only reminds, never blocks** any tool.
+- **Node-ID lookup (B-65)**: when the AI mentions `R-033-T-6` / `T-6`, the panel can resolve it — the search box accepts full IDs and trailing short numbers, matched rows show their node ID, and the detail dialog has one-click "copy ID".
+
 ## Screenshots
 
 | Sidebar task board (current only) | Node detail: traceability + detail / notes |
@@ -123,7 +126,7 @@ From then on, before finishing each turn the AI self-checks against the rules in
 
 ```bash
 npm install          # devDependency: vite (only needed to build the client)
-node --test          # full unit test suite (currently 311 tests)
+node --test          # full unit test suite (currently 320 tests)
 npm run build:client # build the client facet → lib/client.js
 ```
 

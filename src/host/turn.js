@@ -17,16 +17,53 @@
 import { messageText } from "./session.js";
 
 /**
+ * 板面活动工具分类（v1.38 / B-64）。
+ *
+ * 只用于「这一轮有没有做事」的机械信号，不评价语义：
+ * - **非活动**：纯读/检索/自查/交互/待办清单——读了不算做事；
+ * - **未列出的工具一律按活动计**（保守：宁可多提醒，不漏提醒）。
+ *
+ * 清单变更必须同时升契约版本（schema-v2 §5.10「板面活动工具」）。
+ */
+export const BOARD_INACTIVE_TOOLS = Object.freeze([
+  "read",
+  "grep",
+  "glob",
+  "web_search",
+  "web_fetch",
+  "compass_status",
+  "compass_read",
+  "ask_user_question",
+  "todo_write",
+  "list_agents",
+  "job_output",
+  "job_list"
+]);
+
+const BOARD_INACTIVE_TOOL_SET = new Set(BOARD_INACTIVE_TOOLS);
+
+/**
+ * 该工具调用是否算「板面活动」（机械口径，见 BOARD_INACTIVE_TOOLS）。
+ * @param {unknown} name 工具名
+ * @returns {boolean}
+ */
+export function isBoardActivityTool(name) {
+  const trimmed = String(name ?? "").trim();
+  if (!trimmed) return false;
+  return !BOARD_INACTIVE_TOOL_SET.has(trimmed);
+}
+
+/**
  * @typedef {{turn: number, at: string|null} | null} TurnSnapshot
  */
 
 export class TurnTracker {
-  /** @type {Map<string, {openTurn: number|null, lastTurn: number|null, lastUser: {text: string, at: string}|null, turnStarts: Array<{turn: number, at: number}>, toolCalls: Array<{name: string, at: number}>}>} */
+  /** @type {Map<string, {openTurn: number|null, lastTurn: number|null, lastUser: {text: string, at: string}|null, turnStarts: Array<{turn: number, at: number}>, toolCalls: Array<{name: string, at: number, turn: number|null}>}>} */
   #bySession = new Map();
 
   /**
    * @param {string} sessionId
-   * @returns {{openTurn: number|null, lastTurn: number|null, lastUser: {text: string, at: string}|null, turnStarts: Array<{turn: number, at: number}>, toolCalls: Array<{name: string, at: number}>}}
+   * @returns {{openTurn: number|null, lastTurn: number|null, lastUser: {text: string, at: string}|null, turnStarts: Array<{turn: number, at: number}>, toolCalls: Array<{name: string, at: number, turn: number|null}>}}
    */
   #entry(sessionId) {
     let entry = this.#bySession.get(sessionId);
@@ -61,7 +98,12 @@ export class TurnTracker {
       // compass_status 自身调用不计入活动信号（否则每次自查都会把自己算进去）
       if (name === "compass_status") return;
       const entry = this.#entry(sessionId);
-      entry.toolCalls.push({ name, at: Number.isFinite(event.time) ? event.time : Date.now() });
+      entry.toolCalls.push({
+        name,
+        at: Number.isFinite(event.time) ? event.time : Date.now(),
+        // v1.38 / B-64：记录该调用发生在哪一轮（活动轮去重用）；插件中途加载时可为 null
+        turn: entry.openTurn
+      });
       if (entry.toolCalls.length > 500) entry.toolCalls.splice(0, entry.toolCalls.length - 500);
       return;
     }
@@ -115,7 +157,8 @@ export class TurnTracker {
   }
 
   /**
-   * 板面新鲜度窗口（B-32）：自 `sinceMs` 之后开始的轮次数与观察到的工具调用次数。
+   * 板面新鲜度窗口（B-32）：自 `sinceMs` 之后开始的轮次数与观察到的**板面活动**工具调用次数。
+   * v1.38 / B-64：工具调用改口径——只读工具（BOARD_INACTIVE_TOOLS）不计。
    * 只统计插件实例启动后收到的会话事件（启动前的历史轮次不可见，由调用方在 note 说明）。
    * @param {string|null} sessionId
    * @param {number} sinceMs
@@ -128,8 +171,35 @@ export class TurnTracker {
     const threshold = Number.isFinite(sinceMs) ? sinceMs : 0;
     return {
       turns: entry.turnStarts.filter((item) => item.at > threshold).length,
-      toolCalls: entry.toolCalls.filter((item) => item.at > threshold).length
+      toolCalls: entry.toolCalls.filter((item) => item.at > threshold && isBoardActivityTool(item.name)).length
     };
+  }
+
+  /**
+   * 活动轮计数（v1.38 / B-64）：自 `sinceMs` 之后开始、且至少有一次板面活动工具调用的**轮次**数。
+   *
+   * 与 `activitiesSince().turns` 的区别：纯问答/纯阅读轮不计入——「轮次数」不能当「遗忘次数」。
+   * 按轮去重；某轮内落板后再有活动也不会重复计（落板后窗口边界前移，该轮起点已不在窗口内）。
+   * @param {string|null} sessionId
+   * @param {number} sinceMs
+   * @returns {number}
+   */
+  activityTurnsSince(sessionId, sinceMs) {
+    if (!sessionId) return 0;
+    const entry = this.#bySession.get(sessionId);
+    if (!entry) return 0;
+    const threshold = Number.isFinite(sinceMs) ? sinceMs : 0;
+    /** @type {Set<number|null>} */
+    const involved = new Set(
+      entry.toolCalls
+        .filter((item) => item.at > threshold && isBoardActivityTool(item.name))
+        .map((item) => item.turn)
+    );
+    let count = 0;
+    for (const item of entry.turnStarts) {
+      if (item.at > threshold && involved.has(item.turn)) count += 1;
+    }
+    return count;
   }
 
   /** @param {any} session @param {{turn?: number, at?: number|null}} [snapshot] */

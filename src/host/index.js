@@ -22,6 +22,11 @@ import { TurnTracker, resolveTurn } from "./turn.js";
 import { installRuleBlock } from "./rules.js";
 import { registerCompassRoutes } from "./routes.js";
 import { computeBoardStatus } from "./board-status.js";
+import {
+  boardFreshnessContext,
+  readBoardMtime,
+  workspaceKey
+} from "./board-freshness.js";
 import { createHistoryReader, currentTurnFromLog, sessionsRootOf } from "./history.js";
 
 export const name = "dsh-taskbearing";
@@ -85,6 +90,22 @@ function storeFor(cache, cwd) {
   const store = Store.forWorkspace({ storageRoot: storageRoot(), workspacePath: normalized, pluginVersion: PKG_VERSION });
   cache.set(normalized, store);
   return store;
+}
+
+/**
+ * 刷新工作区板面 mtime 缓存（v1.38 / B-64）。
+ *
+ * runtime context provider 必须同步，所以每步只能读内存缓存；这里负责异步把
+ * `tree.json` 的真实 mtime 写进 `deps.boardMtime`。刷新失败保持旧值（提醒会滞后，不影响任何工具结果）。
+ * @param {{stores: Map<string, Store>, boardMtime: Map<string, number>}} deps
+ * @param {string|null} cwd
+ * @returns {Promise<void>}
+ */
+async function refreshBoardMtime(deps, cwd) {
+  if (!cwd || !(deps.boardMtime instanceof Map)) return;
+  const key = workspaceKey(cwd);
+  const mtimeMs = await readBoardMtime(storeFor(deps.stores, key));
+  deps.boardMtime.set(key, mtimeMs);
 }
 
 /**
@@ -384,7 +405,7 @@ export function createToolDefinitions(deps) {
 
     compass_status: {
       description:
-        "只读自查（B-32）：返回板面最后写入时间、本会话在那之后开始的轮次数与观察到的工具调用数（纯机械计数）。turns_since_board_update>0 说明板面可能落后，按规则落板/补录。",
+        "只读自查（B-32 / B-64）：返回板面最后写入时间、自那之后开始的全部轮次数、**有板面活动（非只读工具）的轮次数**与活动工具调用数（纯机械计数）。turns_with_activity_since_board_update>0 说明板面可能落后，按规则落板/补录；turns_since_board_update 含纯问答轮，仅作参考。",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -441,16 +462,112 @@ export function apply(ctx) {
     rulesPath: rulesFilePath(),
     // v1.30 / B-61：会话日志根（轮次退化还原 + 追溯跳转核验共用）
     sessionsRoot: sessionsRootOf(dshHome()),
-    fallbackTurns: new Map()
+    fallbackTurns: new Map(),
+    // v1.38 / B-64：板面 mtime 缓存（agent 作用域 runtime context provider 同步读取）
+    boardMtime: new Map()
   };
 
   // 轮次来源 1：会话事件流（权威）；与 dsh-session-persistence-jsonl 同款订阅
-  ctx.on("session/event", (session, event) => deps.turns.record(session, event));
+  ctx.on("session/event", (session, event) => {
+    deps.turns.record(session, event);
+    // v1.38 / B-64：轮次起点异步刷新板面 mtime（其它窗口/会话写板也能被感知）
+    if (event?.type === "turn/start") {
+      const cwd = session?.header?.cwd ?? null;
+      if (cwd) void refreshBoardMtime(deps, cwd).catch(() => {});
+    }
+  });
   if (typeof ctx.on === "function") {
     ctx.on("session/disposed", (session) => deps.turns.forget(session));
   }
 
+  // v1.38 / B-64：每步板面新鲜度 runtime context（按 agent 作用域注册，agent 释放即失效）
+  /** @type {Map<any, Function>} agent → 注册释放器 */
+  const freshnessDisposers = new Map();
+
+  /** @param {any} agent */
+  const registerBoardFreshness = (agent) => {
+    const header = agent?.session?.header ?? null;
+    const sessionId = header?.id ?? null;
+    const cwd = header?.cwd ?? null;
+    if (!sessionId || !cwd) return;
+    const key = workspaceKey(cwd);
+    // 首次注入前把板面 mtime 读进缓存（失败保持 0 = 不提醒，不臆造旧值）
+    void refreshBoardMtime(deps, cwd).catch(() => {});
+    const systemPrompt = agent?.ctx?.systemPrompt ?? null;
+    if (typeof systemPrompt?.context !== "function" || typeof agent?.ctx?.effect !== "function") return;
+    try {
+      const dispose = agent.ctx.effect(
+        () =>
+          systemPrompt.context(
+            boardFreshnessContext({
+              turns: deps.turns,
+              sessionId,
+              boardMtimeMs: () => deps.boardMtime.get(key) ?? 0
+            })
+          ),
+        "compass: board freshness context"
+      );
+      freshnessDisposers.set(agent, dispose);
+    } catch {
+      // 注入失败不阻塞插件：退化为「只有规则区块」（契约 §8.11 登记的可见降级）
+    }
+  };
+
+  if (typeof ctx.on === "function") {
+    // agent/created 的 payload 是 { agent, source, signal }；监听器抛错会让 agent 创建失败 ⇒ 必须吞异常
+    ctx.on("agent/created", (payload) => {
+      try {
+        registerBoardFreshness(payload?.agent);
+      } catch {
+        // 同上：绝不因注入失败影响 agent 创建
+      }
+    });
+    ctx.on("agent/disposed", (payload) => {
+      const agent = payload?.agent ?? payload;
+      const dispose = freshnessDisposers.get(agent);
+      if (!dispose) return;
+      freshnessDisposers.delete(agent);
+      try {
+        dispose();
+      } catch {
+        // 释放失败不影响 agent 释放
+      }
+    });
+  }
+
+  // 插件卸载时清掉注册在 agent 作用域上的残留（agent.ctx 注册不随插件卸载自动撤销）
+  if (typeof ctx.effect === "function") {
+    ctx.effect(
+      () => () => {
+        for (const dispose of freshnessDisposers.values()) {
+          try {
+            dispose();
+          } catch {
+            // 忽略单个释放失败，继续清理其余
+          }
+        }
+        freshnessDisposers.clear();
+      },
+      "compass: release board freshness contexts"
+    );
+  }
+
   const tools = createToolDefinitions(deps);
+  // v1.38 / B-64：写类工具成功后刷新板面 mtime 缓存（provider 同步读缓存，不能同步做 IO）
+  for (const [toolName, definition] of Object.entries(tools)) {
+    if (toolName === "compass_status" || toolName === "compass_read") continue;
+    const execute = definition.execute;
+    definition.execute = async (args, exec) => {
+      const value = await execute(args, exec);
+      try {
+        const { cwd } = hostSessionInfo(exec);
+        if (cwd) await refreshBoardMtime(deps, cwd);
+      } catch {
+        // 刷新失败不影响工具结果（提醒滞后一步，不伪装成功）
+      }
+      return value;
+    };
+  }
   for (const [toolName, definition] of Object.entries(tools)) {
     ctx.tools.register({ name: toolName, ...definition });
   }

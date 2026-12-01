@@ -142,3 +142,57 @@ test("searchRows：无命中时 rows 为空（由 UI 显示空结果提示）", 
   assert.equal(result.matchCount, 0);
   assert.deepEqual(result.rows, []);
 });
+
+test("matchesQuery：节点 ID 反查（完整 ID 全等 / 末段短号 / 不误中更深子节点）（v1.39 / B-65）", () => {
+  const node = { id: "R-033-T-6", title: "local_exec 后端", human_line: "把执行器接上", dead_reason: null };
+  // 完整 ID（大小写不敏感；normalizeQuery 已小写化）
+  assert.equal(matchesQuery(node, ["r-033-t-6"]), true);
+  assert.equal(matchesQuery(node, ["t-6"]), true);
+  // 文本仍可匹配
+  assert.equal(matchesQuery(node, ["local_exec"]), true);
+  // 短号只按末段匹配：t-1 不命中末段为 T-6 的节点
+  assert.equal(matchesQuery(node, ["t-1"]), false);
+  assert.equal(matchesQuery({ id: "R-033-T-6-T-1", title: "子步", human_line: "细项" }, ["t-6"]), false);
+  assert.equal(matchesQuery({ id: "R-033-T-6-T-1", title: "子步", human_line: "细项" }, ["t-1"]), true);
+  // ID + 文本混排：全部命中才算
+  assert.equal(matchesQuery(node, ["r-033-t-6", "后端"]), true);
+  assert.equal(matchesQuery(node, ["r-033-t-6", "不存在的词"]), false);
+});
+
+test("searchRows：按短号搜出多个同号任务并自动展开祖先（不猜用户要哪个）（v1.39 / B-65）", () => {
+  const tree = makeTree();
+  // 制造第二个 T-1（不同需求下同号）
+  tree.root.children.push({
+    id: "R-003",
+    kind: "requirement",
+    title: "另一个需求",
+    human_line: "另一条线",
+    exec_state: "未开始",
+    verdict_state: null,
+    dead_reason: null,
+    merged_into: null,
+    pointers: [],
+    children: [
+      {
+        id: "R-003-T-2",
+        kind: "task",
+        title: "另一个第二步",
+        human_line: "另一条线的第二步",
+        exec_state: "未开始",
+        verdict_state: null,
+        dead_reason: null,
+        merged_into: null,
+        pointers: [],
+        children: []
+      }
+    ]
+  });
+
+  const result = searchRows(tree, "current", {}, "T-2");
+  assert.equal(result.searching, true);
+  assert.equal(result.matchCount, 2);
+  assert.deepEqual(
+    result.rows.map((row) => row.node.id),
+    ["R-001", "R-001-T-2", "R-003", "R-003-T-2"]
+  );
+});

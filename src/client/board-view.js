@@ -263,6 +263,7 @@ export function diffRowSigs(prevRows, nextRows) {
 export function areRowPropsEqual(prevProps, nextProps) {
   return (
     prevProps?.signature === nextProps?.signature &&
+    prevProps?.showId === nextProps?.showId &&
     prevProps?.onToggle === nextProps?.onToggle &&
     prevProps?.onOpenDetail === nextProps?.onOpenDetail &&
     prevProps?.onDiscard === nextProps?.onDiscard
@@ -281,7 +282,23 @@ export function normalizeQuery(query) {
 }
 
 /**
- * 关键词匹配：title / human_line / dead_reason 子串；多词全部命中。
+ * 节点 ID 反查（v1.39 / B-65）：完整 ID 全等，或末段短号后缀匹配。
+ *
+ * - `r-033-t-6` / `R-033-T-6` ⇒ 全等命中；
+ * - `t-6` ⇒ 命中 `R-033-T-6`（末段），命中所有末段为 `t-6` 的节点（短号天然多义，全部列出由用户挑）；
+ * - `t-6` **不会**命中 `R-033-T-6-T-1`（该节点末段是 `t-1`）。
+ * @param {any} node
+ * @param {string} token 已小写化的查询词
+ */
+export function idMatches(node, token) {
+  const id = String(node?.id ?? "").toLowerCase();
+  if (!id || !token) return false;
+  return id === token || id.endsWith(`-${token}`);
+}
+
+/**
+ * 关键词匹配：`title` / `human_line` / `dead_reason` 子串，或节点 ID 反查（v1.39）；
+ * 多词全部命中。
  * @param {any} node
  * @param {string[]} tokens
  */
@@ -291,7 +308,7 @@ export function matchesQuery(node, tokens) {
     .filter((part) => typeof part === "string" && part.length > 0)
     .join(" ")
     .toLowerCase();
-  return tokens.every((token) => haystack.includes(token));
+  return tokens.every((token) => haystack.includes(token) || idMatches(node, token));
 }
 
 /**

@@ -32,9 +32,17 @@ async function makeHost(t) {
   const registered = new Map();
   /** @type {Map<string, Function>} */
   const handlers = new Map();
+  /** @type {Array<Function>} */
+  const effects = [];
   const ctx = {
     tools: { register(def) { registered.set(def.name, def); } },
-    on(name, fn) { handlers.set(name, fn); }
+    on(name, fn) { handlers.set(name, fn); },
+    /** 模拟 Cordis ctx.effect：立即执行回调并记录其返回的释放器 */
+    effect(fn) {
+      const disposer = fn();
+      if (typeof disposer === "function") effects.push(disposer);
+      return disposer;
+    }
   };
   apply(ctx);
 
@@ -42,7 +50,7 @@ async function makeHost(t) {
     delete process.env.DSH_COMPASS_HOME;
     await fs.rm(root, { recursive: true, force: true });
   });
-  return { root, workspace, home, messages, exec, registered, handlers };
+  return { root, workspace, home, messages, exec, registered, handlers, effects, ctx };
 }
 
 /** @param {any} result */
@@ -146,7 +154,7 @@ test("turn 退化（B-61）：插件中途加载时用会话日志还原当前�
   await fs.mkdir(workspace, { recursive: true });
   const home = path.join(root, "home");
   const fakeDshHome = path.join(root, "dsh");
-  const sessionId = "session-0123abcd-1111-2222-3333-444455556666";
+  const sessionId = "session-6fcb8ef0-8d0e-4acf-8e2d-e56f7356437d";
   process.env.DSH_COMPASS_HOME = home;
   process.env.DSH_HOME = fakeDshHome;
 
@@ -329,4 +337,73 @@ test("原话优先取 session/event 的 source.kind=user 消息（避开 runtime
   );
   const baseline = parseResult(await host.registered.get("compass_read").execute({ scope: "baseline" }, injectedExec));
   assert.equal(baseline.requirements[0].versions[0].original, "把 PPT 里的图变成能拖顶点的形状");
+});
+
+test("agent/created：注册每步板面新鲜度 context；新鲜/无活动时为空串；disposed 释放（v1.38 / B-64）", async (t) => {
+  const host = await makeHost(t);
+
+  /** @type {Array<any>} 已注册的 runtime context 项 */
+  const contexts = [];
+  const fakeAgent = {
+    session: { header: { id: "sess-1", cwd: host.workspace } },
+    ctx: {
+      systemPrompt: {
+        context(entry) {
+          contexts.push(entry);
+          return () => {
+            const index = contexts.indexOf(entry);
+            if (index >= 0) contexts.splice(index, 1);
+          };
+        }
+      },
+      effect(fn) {
+        return fn();
+      }
+    }
+  };
+
+  assert.equal(typeof host.handlers.get("agent/created"), "function");
+  assert.equal(typeof host.handlers.get("agent/disposed"), "function");
+  host.handlers.get("agent/created")({ agent: fakeAgent });
+
+  assert.equal(contexts.length, 1, "应注册一个 runtime context");
+  const entry = contexts[0];
+  assert.equal(entry.name, "compass:board-freshness");
+  assert.equal(entry.order, 130);
+  assert.equal(entry.required, false);
+  assert.equal(entry.interpolate, false);
+  assert.equal(typeof entry.text, "function");
+  // 板面未初始化 ⇒ 空串（框架丢弃空贡献，不产生 snapshot）
+  assert.equal(entry.text(), "");
+
+  // 初始化板面 + 一轮活动（写工具）⇒ 文本出现活动轮数
+  await host.registered.get("compass_init").execute({}, host.exec);
+  const now = Date.now();
+  const session = { header: { id: "sess-1", cwd: host.workspace } };
+  host.handlers.get("session/event")(session, { type: "turn/start", data: { turn: 1 }, time: now + 1000 });
+  host.handlers.get("session/event")(session, { type: "tool/call", data: { name: "write" }, time: now + 1500 });
+  assert.match(entry.text(), /1 轮带工具活动/);
+
+  // 只读工具不触发（窗口内无活动轮）
+  const readOnly = { header: { id: "sess-2", cwd: host.workspace } };
+  host.handlers.get("session/event")(readOnly, { type: "turn/start", data: { turn: 1 }, time: now + 2000 });
+  host.handlers.get("session/event")(readOnly, { type: "tool/call", data: { name: "read" }, time: now + 2100 });
+  const readAgent = {
+    ...fakeAgent,
+    session: { header: { id: "sess-2", cwd: host.workspace } },
+    ctx: {
+      systemPrompt: fakeAgent.ctx.systemPrompt,
+      effect(fn) {
+        return fn();
+      }
+    }
+  };
+  host.handlers.get("agent/created")({ agent: readAgent });
+  const readEntry = contexts.find((item) => item !== entry);
+  assert.ok(readEntry, "第二个 agent 也应注册");
+  assert.equal(readEntry.text(), "", "纯读轮不提示");
+
+  // agent 释放后注册被移除
+  host.handlers.get("agent/disposed")({ agent: fakeAgent });
+  assert.ok(!contexts.includes(entry), "agent/disposed 应释放其 runtime context");
 });

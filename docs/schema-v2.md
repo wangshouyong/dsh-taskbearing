@@ -706,13 +706,16 @@ $DSH_HOME/storages/compass/<工作区名>-<hash>/
 |---|---|
 | `board_updated_at` | `tree.json` 最后写入时间（ISO）；板面未初始化时为 `null` |
 | `current_turn` | 当前轮次（平台给得出才填，否则 `null`） |
-| `turns_since_board_update` | 本会话在板面最后写入**之后**又开始的轮次数（插件实例启动后才开始计数；启动前的历史轮次计 0，由 `note` 说明） |
-| `tool_calls_since_board_update` | 同一窗口内观察到的工具调用次数（含读，仅作"是否有活动"信号；**不含 `compass_status` 自身调用**，避免自计数） |
-| `suggest` | `"self_check"`（窗口内有活动）/ `"fresh"`（无活动） |
+| `turns_since_board_update` | 本会话在板面最后写入**之后**又开始的轮次数（插件实例启动后才开始计数；启动前的历史轮次计 0，由 `note` 说明）。**含纯问答/纯阅读轮，仅作参考** |
+| `turns_with_activity_since_board_update` | 同一窗口内**有板面活动**（≥1 次板面活动工具调用）的轮次数，按轮去重；纯问答/纯阅读轮不计（v1.38 / B-64） |
+| `tool_calls_since_board_update` | 同一窗口内的**板面活动**工具调用次数（只读工具不计，v1.38 改口径）；**不含 `compass_status` 自身调用**，避免自计数 |
+| `suggest` | `"self_check"`（活动轮 > 0）/ `"fresh"`（无活动轮） |
 | `health` | 板面健康自检（机械事实，不判断语义）：`{duplicate_pairs:[{a,b,score}], open_task_count, threshold, missing_detail:{tasks,tasks_total,requirements,requirements_total}, stale_chains:{count,items}}`；未初始化时 `null` |
-| `note` | 口径说明（含「启动前轮次未计入」限制）与 health 说明 |
+| `note` | 口径说明（含「启动前轮次未计入」限制、两个轮次字段的口径差异）与 health 说明 |
 
 **约束**：只读（`tree` 的 mtime 与 `session/event` 的轮次/工具调用计数）；不改变轮询、不写文件。
+
+**板面活动工具**（机械分类，只用于「是否有活动」信号，不评价语义）：`read`、`grep`、`glob`、`web_search`、`web_fetch`、`compass_status`、`compass_read`、`ask_user_question`、`todo_write`、`list_agents`、`job_output`、`job_list` 不计；**未列出的工具一律按活动计**（保守，宁可多提醒）。该清单变更视为契约变更。
 
 ### 5.11 compass_move
 

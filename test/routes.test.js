@@ -14,7 +14,7 @@ import { workspaceSessionKey } from "../src/host/history.js";
 
 const SUMMARY_DETAIL = "验收范围：该节点下全部任务与验收项\n完成结论：已完成并留证据\n遗留风险：无";
 
-const LOG_SESSION = "session-0123abcd-1111-2222-3333-444455556666";
+const LOG_SESSION = "session-6fcb8ef0-8d0e-4acf-8e2d-e56f7356437d";
 
 async function makeEnv(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "compass-routes-"));
@@ -276,10 +276,13 @@ test("/status 返回板面新鲜度（只读机械计数）", async (t) => {
   const res = await env.call("GET", `/api/compass/status?cwd=${encodeURIComponent(env.workspace)}`);
   assert.equal(res.status, 200);
   assert.equal(typeof res.body.board_updated_at, "string");
+  assert.equal(res.body.turns_with_activity_since_board_update, 0);
   assert.equal(res.body.turns_since_board_update, 0);
   assert.equal(res.body.tool_calls_since_board_update, 0);
   assert.equal(res.body.suggest, "fresh");
   assert.match(res.body.note, /插件实例启动后/);
+  // v1.38 / B-64：note 必须说清两个轮次字段的口径差异（旧字段含纯问答轮）
+  assert.match(res.body.note, /turns_with_activity_since_board_update/);
 });
 test("/workspaces 列表：字段、当前标记与孤儿检测（A24）", async (t) => {
   const env = await makeEnv(t);

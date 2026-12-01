@@ -324,6 +324,15 @@
 .dsh-compass-root .kind-requirement > .row-main .row-text { font-weight: 600; font-size: 12.5px; }
 .dsh-compass-root .row-text.struck { text-decoration: line-through; color: var(--compass-muted); }
 .dsh-compass-root .row-counts { color: var(--compass-muted); font-size: 11px; flex: none; }
+/* v1.39 / B-65：搜索态行尾显示节点 ID（不挤压非搜索态布局） */
+.dsh-compass-root .row-id {
+  font-family: var(--compass-mono);
+  font-size: 10.5px;
+  color: var(--compass-muted);
+  flex: none;
+  white-space: nowrap;
+  opacity: 0.9;
+}
 .dsh-compass-root .row-dead { color: var(--compass-muted); font-size: 11px; font-style: italic; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dsh-compass-root .row-badges { display: flex; gap: 4px; align-items: center; flex: none; }
 .dsh-compass-root .row-detail-btn {
@@ -517,6 +526,8 @@
   padding: 1px 6px;
   white-space: nowrap;
 }
+/* v1.39 / B-65：详情头部「复制 ID」按钮（沿用 link-btn 视觉，留一点间距） */
+.dsh-compass-portal .node-id-copy { margin-left: 6px; flex: none; font-size: 11px; }
 .dsh-compass-portal .detail-meta {
   display: flex;
   flex-wrap: wrap;
