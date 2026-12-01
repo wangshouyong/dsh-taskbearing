@@ -19,6 +19,23 @@ It turns what you and the agent did together into a board you can always read, a
 
 Design principle: **people set the direction, the AI keeps the books, the board is read by people.** Judgement stays with the human and the AI; the plugin only enforces format, completeness and factual checks — **to make the board trustworthy for you, not to decide for you**.
 
+## Typical scenario: "I know I discussed this somewhere"
+
+You remember a design discussion, but you cannot find the ID or context — you search the code, search past sessions, and still nothing; so you ask the AI again, and it has long forgotten. With dsh-taskbearing you ask one question:
+
+> I remember discussing this — which session was it in, or which task-board ID can I jump to?
+
+![One question finds the original discussion](docs/images/find-context-chat.png)
+
+- **Exact original words + session**: it does not "remember" — the original words are read back **verbatim** from the session log, while the session and turn come from the task-board trace chain. The screenshot shows that exact line (seq 149), the time (17:13) and the session link.
+- **Honest when nothing was recorded**: if it was only discussed and never written to the board, it says "no matching ID, no ruling, nothing landed" instead of making one up (the lower half of the screenshot is exactly that case).
+- **One-click jump**: click "jump to turn 97" in the trace chain to return to the scene — it really scrolls and verifies visibility, and reports failure honestly instead of claiming "located" when it is not.
+
+![Task detail: trace-chain jump + file anchors + copy ID](docs/images/find-context-board.png)
+
+- **File anchors**: the files changed back then (`ledger_ingest.py`, …) are clickable in the detail panel — no repo archaeology needed.
+- **IDs are searchable**: even if the AI only says `R-033-T-6`, the panel search accepts full IDs and trailing short numbers, and the detail panel can copy the ID in one click.
+
 ## Features
 
 > The mechanisms below are mostly "**why this board can be trusted**" (agent-side discipline); you do not have to maintain them by hand.
