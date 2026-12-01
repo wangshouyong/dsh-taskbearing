@@ -19,7 +19,11 @@ It turns what you and the agent did together into a board you can always read, a
 
 Design principle: **people set the direction, the AI keeps the books, the board is read by people.** Judgement stays with the human and the AI; the plugin only enforces format, completeness and factual checks — **to make the board trustworthy for you, not to decide for you**.
 
-## Typical scenario: "I know I discussed this somewhere"
+## Typical scenarios
+
+> Six real workflows, ordered by how often you will hit them.
+
+### Scenario 1: "I know I discussed this somewhere"
 
 You remember a design discussion, but you cannot find the ID or context — you search the code, search past sessions, and still nothing; so you ask the AI again, and it has long forgotten. With dsh-taskbearing you ask one question:
 
@@ -35,6 +39,49 @@ You remember a design discussion, but you cannot find the ID or context — you 
 
 - **File anchors**: the files changed back then (`ledger_ingest.py`, …) are clickable in the detail panel — no repo archaeology needed.
 - **IDs are searchable**: even if the AI only says `R-033-T-6`, the panel search accepts full IDs and trailing short numbers, and the detail panel can copy the ID in one click.
+
+### Scenario 2: Pick up where you left off the next day
+
+Open a new session and the board already shows the requirement tree, pinned rulings and done counts — no need to recall yesterday:
+
+![Task board: requirement tree + pinned + status](docs/images/takeover-board.png)
+
+When you are ready to continue, click "copy handoff" in a task detail and paste it into the new session:
+
+![Detail footer: copy handoff](docs/images/takeover-handoff.png)
+
+- Handoff = task path + dual status + trace chain + AI detail + your note;
+- the next session's AI can continue from it instead of you retelling "where we stopped".
+
+### Scenario 3: The AI cannot declare victory
+
+Ask the AI to mark a task done without a completion note — or with invented paths — and the plugin **rejects it before writing**, returning everything in one error: what is missing / the exact format / an example / the next step:
+
+![Hard-check error: four elements](docs/images/gate-rejected.png)
+
+- Three gates: completion note (build vs research standard) + requirement rollup + whole ancestor chain in one batch;
+- file paths referenced in a detail must really exist.
+
+### Scenario 4: What waits for your ruling stays pinned
+
+When the list grows, tasks that need your ruling (or conflict) are pinned across levels; everything else folds, so the first screen answers "what needs me now":
+
+![Pinned: needs ruling](docs/images/pinned-rulings.png)
+
+### Scenario 5: One-off questions stay out of the list
+
+A quick question the AI turned into a task? Drop it into the recycle bin from the row — the whole subtree hides, restorable any time, status untouched, no reason required:
+
+![Drop to recycle bin (restorable)](docs/images/trash-row.png)
+![Recycle bin: restorable; requirements cannot be physically deleted](docs/images/trash-drawer.png)
+
+### Scenario 6: Old sessions get a board too
+
+A workspace that predates the plugin has no board — the panel counts its historical sessions and offers "backfill from history / not now"; nothing is written until you choose:
+
+![Empty state: no board data yet + backfill choice](docs/images/backfill-idle.png)
+
+- Backfill runs through the AI (init first, then `compass_import` preview→apply); original words are fetched verbatim by the plugin, never written by the AI.
 
 ## Features
 
