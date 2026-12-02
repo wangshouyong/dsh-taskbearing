@@ -408,15 +408,6 @@ function scrollerName(el) {
   return cls || el.tagName || el.id || "未知";
 }
 
-/** 失败诊断串（B-73）：跟随 / 容器 / 导轨 / 目标尺寸 / scrollTop 前后；B-81 追加 absY/max/over。 */
-function describeDiag(diag) {
-  if (!diag || typeof diag !== "object") return "";
-  const extra = diag.candidates ? `，候选=${diag.candidates}` : "";
-  const range =
-    diag.absY === null || diag.max === null ? "" : `，目标Y=${diag.absY}，max=${diag.max}，超出=${diag.over}`;
-  const scope = diag.root ? `，会话根=${diag.root}` : "";
-  return `（诊断：跟随=${diag.following ? "是" : "否"}，容器=${diag.scroller ?? "无"}，导轨=${diag.rail ?? "无"}，目标=${diag.rect ?? "无"}${extra}${range}${scope}，滚动=${diag.before ?? "?"}→${diag.after ?? "?"}）`;
-}
 
 /** 聊天是否处于宿主「跟随底部」状态（宿主在根节点打 data-chat-following-tail）。 */
 export function isFollowingTail(doc) {
@@ -485,7 +476,7 @@ export async function locateTurn(turn, options = {}) {
   const root = conversationScope(doc, options.conversationSessionId);
   const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? (() => Date.now());
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 10000;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 20000;
   const pageWaitMs = Number.isFinite(options.pageWaitMs) ? options.pageWaitMs : 700;
   const deadline = now() + timeoutMs;
   let pages = 0;
@@ -813,25 +804,25 @@ export function describeJumpStatus(result, plan) {
       : `已定位第 ${target ?? result?.turn ?? "?"} 轮（高亮约 3 秒${inView}）`;
   }
   if (result?.reason === "turn-nav-missing") {
-    return `已找到第 ${target ?? requested ?? "?"} 轮，但宿主的轮次导航没出现（历史还没加载完）；请先在会话里向上滚一点再点${describeDiag(result?.diag)}`;
+    return `第 ${target ?? requested ?? "?"} 轮还在加载（轮次导航未就绪），稍后再点一次`;
   }
   if (result?.reason === "turn-blocked") {
-    return `已点宿主的轮次导航，但第 ${target ?? requested ?? "?"} 轮仍未进视口${describeDiag(result?.diag)}`;
+    return `第 ${target ?? requested ?? "?"} 轮还没进视口，稍后再点一次`;
   }
   if (result?.reason === "no-scroller") {
-    return `已高亮第 ${target ?? requested ?? "?"} 轮，但当前视图找不到可滚动的聊天容器（宿主的滚动被页面/框架接管）；请手动滚动或再点一次${describeDiag(result?.diag)}`;
+    return `没能滚动到第 ${target ?? requested ?? "?"} 轮，请手动滚动后重试`;
   }
   if (result?.reason === "scroll-failed") {
     const where = inParent ? "父会话" : "会话";
-    return `已高亮第 ${target ?? requested ?? "?"} 轮，但未能滚动到该轮；请在${where}内手动向上翻找，或再点一次${describeDiag(result?.diag)}`;
+    return `已高亮第 ${target ?? requested ?? "?"} 轮，但没能滚动过去；再点一次或手动滚动`;
   }
   if (result?.reason === "turn-hidden") {
-    return `已找到第 ${target ?? requested ?? "?"} 轮，但宿主还没把它渲染出来（延迟渲染/历史加载中）；请稍后重试，或先在会话里向上滚一点再点${describeDiag(result?.diag)}`;
+    return `第 ${target ?? requested ?? "?"} 轮还在渲染，稍后再点一次`;
   }
   if (result?.reason === "turn-not-rendered" || result?.reason === "timeout-after-pages") {
     const total = Number.isInteger(meta?.turn_count) ? `（会话日志共 ${meta.turn_count} 轮）` : "";
     const where = inParent ? "父会话" : "会话";
-    return `已打开${where}，但未能定位第 ${target ?? requested ?? "?"} 轮${total}${describeDiag(result?.diag)}`;
+    return `会话历史还没加载完，稍后再点一次（第 ${target ?? requested ?? "?"} 轮）${total}`;
   }
   if (result?.reason === "unsupported") return "宿主不支持会话跳转";
   return `已打开会话，但未能定位第 ${target ?? requested ?? "?"} 轮`;

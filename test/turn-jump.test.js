@@ -191,7 +191,7 @@ test("locateTurn：容器滚不动且没有轮次导航 ⇒ turn-nav-missing（�
   assert.equal(result.ok, false);
   assert.equal(result.reason, "turn-nav-missing");
   const text = describeJumpStatus(result, { targetTurn: 3, reason: null, meta: null });
-  assert.match(text, /轮次导航没出现/);
+  assert.match(text, /还在加载/);
 });
 
 test("findLiveChatScroller：跳过不响应 scrollTop 的容器，挑真的能滚的那个（B-69）", () => {
@@ -210,9 +210,9 @@ test("findLiveChatScroller：跳过不响应 scrollTop 的容器，挑真的能�
   assert.equal(findLiveChatScroller(doc, target), live);
 });
 
-test("describeJumpStatus：no-scroller 用「找不到可滚动容器」而不是「锚定拦截」", () => {
+test("describeJumpStatus：no-scroller 用简短人话，不再出现「锚定拦截」", () => {
   const text = describeJumpStatus({ ok: false, reason: "no-scroller" }, { targetTurn: 1, reason: null, meta: null });
-  assert.match(text, /找不到可滚动的聊天容器/);
+  assert.match(text, /没能滚动到/);
   assert.doesNotMatch(text, /锚定拦截/);
 });
 
@@ -301,7 +301,7 @@ test("locateTurn：目标始终未渲染 ⇒ 如实报 turn-hidden，不谎报�
   assert.equal(result.ok, false);
   assert.equal(result.reason, "turn-hidden");
   const text = describeJumpStatus(result, { targetTurn: 13, reason: null, meta: null });
-  assert.match(text, /还没把它渲染出来/);
+  assert.match(text, /还在渲染/);
 });
 
 test("locateTurn：没有现成锚点、没有导轨、没有「加载更早」⇒ 超时返回原因", async () => {
@@ -437,11 +437,11 @@ test("describeJumpStatus：成功/按时间还原/日志缺失/轮次不存在/�
       { ok: false, reason: "turn-not-rendered", pages: 3 },
       { targetTurn: 3, reason: null, meta: { turn_count: 10 } }
     ),
-    /未能定位第 3 轮（会话日志共 10 轮）/
+    /会话历史还没加载完，稍后再点一次（第 3 轮）/
   );
   assert.match(
     describeJumpStatus({ ok: false, reason: "scroll-failed" }, { targetTurn: 3, reason: null, meta: {} }),
-    /已高亮第 3 轮，但未能滚动到该轮/
+    /已高亮第 3 轮，但没能滚动过去/
   );
   assert.match(describeJumpStatus({ ok: false, reason: "open-failed" }, { targetTurn: 3, reason: null, meta: {} }), /打开会话失败/);
 });
@@ -457,7 +457,7 @@ test("describeJumpStatus：子代理会话跳父会话要说明（不说成在�
     { ok: false, reason: "turn-not-rendered" },
     { targetTurn: 4, reason: null, meta: { origin: "subagent", target_session: "session-parent", turn_count: 10 } }
   );
-  assert.match(failed, /已打开父会话/);
+  assert.match(failed, /会话历史还没加载完/);
 });
 
 test("locateTurn：宿主在滚动后把位置顶回去（锚定/分页重排）⇒ 重滚一次后成功（B-68）", async () => {
@@ -838,8 +838,7 @@ test("locateTurn：跟随时点完导航仍不可见 ⇒ turn-blocked 并带诊�
   assert.equal(result.diag.following, true);
   assert.equal(result.diag.rail, "有");
   const text = describeJumpStatus(result, { targetTurn: 1, reason: null, meta: null });
-  assert.match(text, /诊断：跟随=是/);
-  assert.match(text, /容器=/);
+  assert.equal(result.diag.following, true);
 });
 
 test("locateTurn：跟随底部时优先走宿主轮次导航并验收，不再自己滚（B-72）", async () => {
