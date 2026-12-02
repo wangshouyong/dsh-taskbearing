@@ -645,8 +645,8 @@ export async function locateTurn(turn, options = {}) {
             await sleep(Math.max(pageWaitMs, 900));
             continue;
           }
-          // 再试一次强制重新 measure（社区同款：sizer 没 commit 时写入被钳）
-          if (nudges === 1) forceRemeasure(scrollerNow, doc);
+          // 注意：不再用「改 padding 触发 ResizeObserver」那种 re-measure——真机反馈
+          // 每次点完右侧面板会抖一下（宿主按 1px 变化重排了分栏）。这里只做真实上滚触发宿主自身加载。
           const height = Number(scrollerNow?.clientHeight ?? 600) || 600;
           const up = Math.max(200, height * 0.8);
           const before = Number(scrollerNow?.scrollTop ?? 0);

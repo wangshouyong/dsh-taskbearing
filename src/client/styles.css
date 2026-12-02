@@ -593,12 +593,19 @@
 .dsh-compass-portal .pointer-error { margin-top: 6px; font-size: 12px; color: var(--compass-warn); overflow-wrap: anywhere; }
 /* B-67（v1.40）：跳转成功后弹窗收起，用顶部短提示交代结果 */
 .dsh-compass-portal .jump-notice {
-  margin: 6px 10px 0;
+  /* B-82：固定浮层，不占文档流——插入提示条时面板列表不位移（真机反馈「点完面板会抖一下」） */
+  position: fixed;
+  right: 12px;
+  bottom: 16px;
+  z-index: 60;
+  max-width: 360px;
   padding: 6px 10px;
   border-radius: 8px;
   background: var(--compass-accent-soft, rgba(59, 130, 246, 0.12));
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
   font-size: 12px;
   line-height: 1.5;
+  pointer-events: none;
   overflow-wrap: anywhere;
 }
 
