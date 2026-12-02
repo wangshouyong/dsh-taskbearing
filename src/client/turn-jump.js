@@ -251,6 +251,19 @@ export function findLiveChatScroller(doc, target = null) {
   return null;
 }
 
+/** 诊断用的容器名（class 第一段 / tagName），失败文案里带上给真机定位。 */
+function scrollerName(el) {
+  if (!el) return "无";
+  const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/)[0] : "";
+  return cls || el.tagName || el.id || "未知";
+}
+
+/** 失败诊断串（B-73）：跟随 / 容器 / 导轨 / 目标尺寸 / scrollTop 前后。 */
+function describeDiag(diag) {
+  if (!diag || typeof diag !== "object") return "";
+  return `（诊断：跟随=${diag.following ? "是" : "否"}，容器=${diag.scroller ?? "无"}，导轨=${diag.rail ?? "无"}，目标=${diag.rect ?? "无"}，滚动=${diag.before ?? "?"}→${diag.after ?? "?"}）`;
+}
+
 /** 聊天是否处于宿主「跟随底部」状态（宿主在根节点打 data-chat-following-tail）。 */
 export function isFollowingTail(doc) {
   return Boolean(doc?.querySelector?.("[data-chat-following-tail]"));
@@ -316,6 +329,16 @@ export async function locateTurn(turn, options = {}) {
   let pages = 0;
   let sawUnrendered = false;
   let attempts = 0;
+  // 诊断（B-73）：失败时把「跟随状态 / 选中的容器 / 导轨有无 / 目标尺寸 / scrollTop 前后」带进文案，
+  // 让真机一次失败就能定位到阶段，而不是靠猜时序。
+  const diag = {
+    following: isFollowingTail(doc),
+    scroller: null,
+    rail: null,
+    rect: null,
+    before: null,
+    after: null
+  };
   while (now() <= deadline) {
     attempts += 1;
     if (attempts > MAX_LOCATE_ATTEMPTS) break;
@@ -355,18 +378,30 @@ export async function locateTurn(turn, options = {}) {
     if (target) {
       const live = findLiveChatScroller(doc, target);
       const rail = findTurnRailButton(doc, turn);
+      const scrollerNow = live ?? findChatScroller(doc);
+      const box = target.getBoundingClientRect?.();
+      diag.scroller = scrollerName(scrollerNow);
+      diag.rail = rail ? "有" : "无";
+      diag.rect = box ? `${Math.round(Number(box.width ?? 0))}x${Math.round(Number(box.height ?? 0))}` : "无";
+      diag.following = isFollowingTail(doc);
+      diag.before = Number(scrollerNow?.scrollTop ?? 0);
       // 宿主跟随底部时，程序化滚动会被拉回；这时优先走宿主自己的轮次导航（它会 pauseFollowing + 保留锚点）
-      if (isFollowingTail(doc) && rail) {
+      if (diag.following && rail) {
         rail.click();
         pages += 1;
         await sleep(Math.max(pageWaitMs, 900));
-        if (await verifyVisible(target, findLiveChatScroller(doc, target) ?? findChatScroller(doc), sleep)) {
+        const after = findLiveChatScroller(doc, target) ?? scrollerNow;
+        diag.after = Number(after?.scrollTop ?? 0);
+        // 宿主导航要「加载 + 落位」，多给几轮验收；只验收，绝不重滚
+        if (await verifyVisible(target, after, sleep, 12)) {
           highlight(target, doc, options.highlightMs ?? 3000);
           return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: true };
         }
+        return { ok: false, reason: "turn-blocked", pages, turn: Number(turn), diag };
       }
-      const first = await scrollAndCheck(doc, target, live ?? findChatScroller(doc), sleep);
+      const first = await scrollAndCheck(doc, target, scrollerNow, sleep);
       highlight(target, doc, options.highlightMs ?? 3000);
+      diag.after = Number((findLiveChatScroller(doc, target) ?? scrollerNow)?.scrollTop ?? 0);
       if (first.ok) {
         return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll", moved: first.moved };
       }
@@ -375,13 +410,15 @@ export async function locateTurn(turn, options = {}) {
       if (rail) {
         rail.click();
         await sleep(Math.max(pageWaitMs, 900));
-        const scrollerNow = findLiveChatScroller(doc, target) ?? findChatScroller(doc);
-        if (await verifyVisible(target, scrollerNow, sleep)) {
+        const scrollerNow2 = findLiveChatScroller(doc, target) ?? findChatScroller(doc);
+        diag.after = Number(scrollerNow2?.scrollTop ?? 0);
+        if (await verifyVisible(target, scrollerNow2, sleep, 12)) {
           highlight(target, doc, options.highlightMs ?? 3000);
           return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: true };
         }
-        const second = await scrollAndCheck(doc, target, scrollerNow, sleep);
+        const second = await scrollAndCheck(doc, target, scrollerNow2, sleep);
         highlight(target, doc, options.highlightMs ?? 3000);
+        diag.after = Number((findLiveChatScroller(doc, target) ?? scrollerNow2)?.scrollTop ?? 0);
         if (second.ok) {
           return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: second.moved || first.moved };
         }
@@ -392,7 +429,8 @@ export async function locateTurn(turn, options = {}) {
         reason: live === null ? "no-scroller" : "scroll-failed",
         pages,
         turn: Number(turn),
-        moved: first.moved
+        moved: first.moved,
+        diag
       };
     }
     // 目标未渲染：优先点宿主轮次导轨（它会自动加载历史），再退化到「加载更早」
@@ -415,7 +453,8 @@ export async function locateTurn(turn, options = {}) {
   return {
     ok: false,
     reason: sawUnrendered ? "turn-hidden" : pages > 0 ? "timeout-after-pages" : "turn-not-rendered",
-    pages
+    pages,
+    diag
   };
 }
 
@@ -518,15 +557,18 @@ export function describeJumpStatus(result, plan) {
       ? `戳记第 ${requested} 轮与日志不符，已按时间还原为第 ${target} 轮（高亮约 3 秒${inView}）`
       : `已定位第 ${target ?? result?.turn ?? "?"} 轮（高亮约 3 秒${inView}）`;
   }
+  if (result?.reason === "turn-blocked") {
+    return `已点宿主的轮次导航，但第 ${target ?? requested ?? "?"} 轮仍未进视口${describeDiag(result?.diag)}`;
+  }
   if (result?.reason === "no-scroller") {
-    return `已高亮第 ${target ?? requested ?? "?"} 轮，但当前视图找不到可滚动的聊天容器（宿主的滚动被页面/框架接管）；请手动滚动或再点一次`;
+    return `已高亮第 ${target ?? requested ?? "?"} 轮，但当前视图找不到可滚动的聊天容器（宿主的滚动被页面/框架接管）；请手动滚动或再点一次${describeDiag(result?.diag)}`;
   }
   if (result?.reason === "scroll-failed") {
     const where = inParent ? "父会话" : "会话";
-    return `已高亮第 ${target ?? requested ?? "?"} 轮，但未能滚动到该轮（宿主滚动容器的锚定拦截了滚动）；请在${where}内手动向上翻找，或再点一次`;
+    return `已高亮第 ${target ?? requested ?? "?"} 轮，但未能滚动到该轮；请在${where}内手动向上翻找，或再点一次${describeDiag(result?.diag)}`;
   }
   if (result?.reason === "turn-hidden") {
-    return `已找到第 ${target ?? requested ?? "?"} 轮，但宿主还没把它渲染出来（延迟渲染/历史加载中）；请稍后重试，或先在会话里向上滚一点再点`;
+    return `已找到第 ${target ?? requested ?? "?"} 轮，但宿主还没把它渲染出来（延迟渲染/历史加载中）；请稍后重试，或先在会话里向上滚一点再点${describeDiag(result?.diag)}`;
   }
   if (result?.reason === "turn-not-rendered" || result?.reason === "timeout-after-pages") {
     const total = Number.isInteger(meta?.turn_count) ? `（会话日志共 ${meta.turn_count} 轮）` : "";

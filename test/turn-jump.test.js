@@ -532,6 +532,50 @@ test("isFollowingTail：按宿主 data-chat-following-tail 判定（B-72）", ()
   assert.equal(isFollowingTail(null), false);
 });
 
+test("locateTurn：跟随时点完导航仍不可见 ⇒ turn-blocked 并带诊断（B-73）", async () => {
+  const scroller = {
+    scrollHeight: 5000,
+    clientHeight: 500,
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500, left: 0, right: 800 })
+  };
+  const target = {
+    getBoundingClientRect: () => ({ top: 4000, bottom: 4100, height: 100, width: 300 }),
+    getClientRects: () => [{}],
+    setAttribute() {},
+    removeAttribute() {}
+  };
+  const rail = {
+    getAttribute: (name) => (name === "aria-label" ? "跳转到第 1 轮" : null),
+    textContent: "",
+    click() {}
+  };
+  const doc = {
+    head: { appendChild() {} },
+    getElementById: () => null,
+    createElement: () => ({ id: "", textContent: "", setAttribute() {} }),
+    querySelector(selector) {
+      if (selector === "[data-conversation-scroll]") return scroller;
+      if (selector === "[data-chat-following-tail]") return {};
+      if (selector.startsWith("[data-turn-tail")) return target;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === "button") return [rail];
+      return [];
+    }
+  };
+  scroller.ownerDocument = doc;
+  const result = await locateTurn(1, { document: doc, sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "turn-blocked");
+  assert.equal(result.diag.following, true);
+  assert.equal(result.diag.rail, "有");
+  const text = describeJumpStatus(result, { targetTurn: 1, reason: null, meta: null });
+  assert.match(text, /诊断：跟随=是/);
+  assert.match(text, /容器=/);
+});
+
 test("locateTurn：跟随底部时优先走宿主轮次导航并验收，不再自己滚（B-72）", async () => {
   const scroller = {
     scrollHeight: 5000,

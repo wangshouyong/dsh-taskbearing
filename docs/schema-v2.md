@@ -929,6 +929,7 @@ $DSH_HOME/storages/compass/<工作区名>-<hash>/
 - **未渲染目标先触发加载（v1.43 / B-70）**：目标节点在 DOM 但 `isRenderable()` 为假（零尺寸 / `getClientRects()` 空 / `hidden`/`aria-hidden` 祖先 / `visibility:hidden` / `display:none`）时，必须先走宿主加载（轮次导轨 → 加载更早 → 轻推滚动 300px）再重试，不得直接滚动；超时仍未见渲染 ⇒ `reason="turn-hidden"`，文案「宿主还没把它渲染出来…」，不得谎称已高亮或已定位。
 - **滚动前打断 follow-tail（v1.44 / B-71）**：聊天处于「跟随底部」时宿主会把 `scrollTop` 拉回底部；任何程序化滚动前必须先 `breakFollowMode(scroller)`（在容器上派发一次合成 `wheel` 意图事件，deltaY=-1），每个滚动序列只派发一次，派发失败降级继续；否则滚动必然被拉回，并误报成「锚定拦截」。
 - **跟随底部时走宿主导航并只验收（v1.45 / B-72）**：`isFollowingTail(doc)`（检查 `data-chat-following-tail`）为真且有轮次导航按钮时，先点宿主轮次导航、落位后只调 `verifyVisible` 验收，**不得**再自行滚动（导航本身会 `pauseFollowing` + 保留锚点）；导航后仍不可见才允许补一次滚动。合成 wheel 只作辅助，不足以稳定改写宿主状态机。
+- **跳转失败自带诊断（v1.46 / B-73）**：失败结果必须带 `diag`（跟随 / 容器 / 导轨 / 目标尺寸 / `scrollTop` 前后），并区分 `turn-blocked`（已点宿主导航仍不可见）与 `scroll-failed`（容器能滚但目标进不去）；诊断只追加在失败文案里，不含会话正文。
 - `turn` 只落数字、不落来源；不参与校验。
 
 ### 6.5 证据要求
