@@ -14,6 +14,7 @@ import {
   verifyVisible,
   isLoadEarlierLabel,
   isRenderable,
+  conversationScope,
   isVisuallyHidden,
   isTurnRailLabel,  isVisibleInScroller,
   jumpToTurn,
@@ -566,6 +567,81 @@ test("findLiveChatScroller：跳过 sr-only 隐形镜像，选真正的聊天容
     documentElement: null
   };
   assert.equal(findLiveChatScroller(doc, target), real);
+});
+
+test("conversationScope：按会话 id 定位会话根（多面板时唯一正确对象，B-77）", () => {
+  const root = { id: "rootB" };
+  const doc = {
+    querySelector(selector) {
+      return selector === '[data-conversation-session="s2"]' ? root : null;
+    }
+  };
+  assert.equal(conversationScope(doc, "s2"), root);
+  assert.equal(conversationScope(doc, ""), null);
+  assert.equal(conversationScope(null, "s2"), null);
+});
+
+test("locateTurn：多个会话面板同时挂载 ⇒ 只用当前会话的滚动体与目标（B-77）", async () => {
+  const paneA = {
+    scrollHeight: 9000,
+    clientHeight: 0,
+    scrollTop: 9000,
+    getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0, left: 0, right: 800 })
+  };
+  const paneB = {
+    scrollHeight: 9000,
+    clientHeight: 600,
+    scrollTop: 5000,
+    getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800 })
+  };
+  const targetA = {
+    getBoundingClientRect: () => ({ top: 0, bottom: 32, height: 32, width: 354 }),
+    getClientRects: () => [{}],
+    setAttribute() {},
+    removeAttribute() {},
+    getAttribute: () => null
+  };
+  const targetB = {
+    getBoundingClientRect: () => ({ top: 1500 - paneB.scrollTop, bottom: 1532 - paneB.scrollTop, height: 32, width: 354 }),
+    getClientRects: () => [{}],
+    setAttribute() {},
+    removeAttribute() {},
+    getAttribute: () => null
+  };
+  const rootB = {
+    querySelector(selector) {
+      if (selector === "[data-conversation-scroll]") return paneB;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector.startsWith("[data-turn-tail")) return [targetB];
+      return [];
+    }
+  };
+  const doc = {
+    head: { appendChild() {} },
+    getElementById: () => null,
+    createElement: () => ({ id: "", textContent: "", setAttribute() {} }),
+    querySelector(selector) {
+      if (selector === '[data-conversation-session="s2"]') return rootB;
+      if (selector === "[data-conversation-scroll]") return paneA;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector.startsWith("[data-turn-tail")) return [targetA];
+      return [];
+    }
+  };
+  paneB.ownerDocument = doc;
+  const result = await locateTurn(13, {
+    document: doc,
+    conversationSessionId: "s2",
+    sleep: async () => {},
+    now: () => 0
+  });
+  assert.equal(result.ok, true);
+  assert.ok(paneB.scrollTop < 5000, "滚的是当前会话的滚动体");
+  assert.equal(paneA.scrollTop, 9000, "其它会话面板未被滚动");
 });
 
 test("findLiveChatScroller：停在底部（scrollTop=max）的容器仍算活容器（B-75）", () => {

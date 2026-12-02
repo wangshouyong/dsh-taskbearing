@@ -239,8 +239,26 @@ export function isVisuallyHidden(el, doc = el?.ownerDocument) {
   if (rects && rects.length === 0) return true;
   // 只对真实 DOM 生效（测试替身可能没有 clientHeight/clientWidth）
   if (typeof el.clientHeight === "number" && el.clientHeight > 0 && el.clientHeight < 8) return true;
+  if (typeof el.clientHeight === "number" && el.clientHeight === 0) return true;
   if (typeof el.clientWidth === "number" && el.clientWidth > 0 && el.clientWidth < 8) return true;
   return false;
+}
+
+/**
+ * 只取「当前会话」的那棵会话根（B-77）。
+ * 宿主 DOM 里每个会话面板都有自己的 `[data-conversation-session="<id>"]` 与其内的
+ * `[data-conversation-scroll]`；多标签/多面板同时挂载时，`document.querySelector` 拿到的是
+ * 第一个（可能是非活动、高度为 0 的面板），滚动它自然一步不动。按会话 id 定位才是确定的。
+ * @param {any} doc @param {string|null|undefined} sessionId
+ */
+export function conversationScope(doc, sessionId) {
+  if (!doc || typeof sessionId !== "string" || !sessionId) return null;
+  const safe = sessionId.replace(/["\\]/g, "\\$&");
+  try {
+    return doc.querySelector?.(`[data-conversation-session="${safe}"]`) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -252,8 +270,11 @@ export function isVisuallyHidden(el, doc = el?.ownerDocument) {
  * **隐形镜像（sr-only/1x1）一律跳过**（B-74）。
  * @param {any} doc @param {any} target
  */
-export function findLiveChatScroller(doc, target = null) {
+export function findLiveChatScroller(doc, target = null, root = null) {
   const candidates = [];
+  // 会话作用域内的滚动体优先（多面板时唯一的正确对象，B-77）
+  const scoped = root?.querySelector?.("[data-conversation-scroll]") ?? null;
+  if (scoped) candidates.push(scoped);
   const direct = doc?.querySelector?.(CHAT_SCROLL_SELECTOR) ?? null;
   if (direct) candidates.push(direct);
   let node = target?.parentElement ?? null;
@@ -377,6 +398,8 @@ function isLiveScroller(el) {
 export async function locateTurn(turn, options = {}) {
   const doc = options.document ?? (typeof document === "undefined" ? null : document);
   if (!doc) return { ok: false, reason: "no-document", pages: 0 };
+  // 多会话面板同时挂载时，只在「当前会话」的会话根里找目标与滚动体（B-77）
+  const root = conversationScope(doc, options.conversationSessionId);
   const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? (() => Date.now());
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 10000;
@@ -399,9 +422,10 @@ export async function locateTurn(turn, options = {}) {
     attempts += 1;
     if (attempts > MAX_LOCATE_ATTEMPTS) break;
     // 同一个 turn 可能命中多个节点（真机里有一个 sr-only 的隐形镜像），只认「可见且已渲染」的那个（B-74）
-    let nodes = Array.from(doc.querySelectorAll?.(turnSelector(turn)) ?? []);
+    const scope = root ?? doc;
+    let nodes = Array.from(scope.querySelectorAll?.(turnSelector(turn)) ?? []);
     if (nodes.length === 0) {
-      const only = doc.querySelector?.(turnSelector(turn)) ?? null;
+      const only = scope.querySelector?.(turnSelector(turn)) ?? null;
       if (only) nodes = [only];
     }
     let target = null;
@@ -431,7 +455,7 @@ export async function locateTurn(turn, options = {}) {
         continue;
       }
       // 没有加载控件：轻推一下滚动，触发宿主懒渲染（等价于用户手动上滚几下）
-      const scroller = findLiveChatScroller(doc, anyTurn) ?? findChatScroller(doc);
+      const scroller = findLiveChatScroller(doc, anyTurn, root) ?? findChatScroller(doc);
       const before = Number(scroller?.scrollTop ?? 0);
       if (scroller && !isVisuallyHidden(scroller, doc)) {
         try {
@@ -445,7 +469,7 @@ export async function locateTurn(turn, options = {}) {
       continue;
     }
     if (target) {
-      const live = findLiveChatScroller(doc, target);
+      const live = findLiveChatScroller(doc, target, root);
       const scrollerNow = live ?? findChatScroller(doc);
       // 导轨可能还没挂载：先派发一次 pointermove 让宿主把轮次导航渲染出来（B-76）
       wakeTurnRail(scrollerNow, doc);
@@ -463,7 +487,7 @@ export async function locateTurn(turn, options = {}) {
         rail.click();
         pages += 1;
         await sleep(Math.max(pageWaitMs, 900));
-        const after = findLiveChatScroller(doc, target) ?? scrollerNow;
+        const after = findLiveChatScroller(doc, target, root) ?? scrollerNow;
         diag.after = Number(after?.scrollTop ?? 0);
         // 宿主导航要「加载 + 落位」，多给几轮验收；只验收，绝不重滚
         if (await verifyVisible(target, after, sleep, 12)) {
@@ -474,7 +498,7 @@ export async function locateTurn(turn, options = {}) {
       }
       const first = await scrollAndCheck(doc, target, scrollerNow, sleep);
       highlight(target, doc, options.highlightMs ?? 3000);
-      diag.after = Number((findLiveChatScroller(doc, target) ?? scrollerNow)?.scrollTop ?? 0);
+      diag.after = Number((findLiveChatScroller(doc, target, root) ?? scrollerNow)?.scrollTop ?? 0);
       if (first.ok) {
         return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll", moved: first.moved };
       }
@@ -494,7 +518,7 @@ export async function locateTurn(turn, options = {}) {
         railNow.click();
         pages += 1;
         await sleep(Math.max(pageWaitMs, 900));
-        const scrollerAfterRail = findLiveChatScroller(doc, target) ?? findChatScroller(doc);
+        const scrollerAfterRail = findLiveChatScroller(doc, target, root) ?? findChatScroller(doc);
         diag.after = Number(scrollerAfterRail?.scrollTop ?? 0);
         if (await verifyVisible(target, scrollerAfterRail, sleep, 12)) {
           highlight(target, doc, options.highlightMs ?? 3000);
@@ -503,9 +527,9 @@ export async function locateTurn(turn, options = {}) {
       }
       if (!stuck) {
         // 容器能滚但目标仍进不去：允许最后补一次滚动（非「滚不动」情形）
-        const second = await scrollAndCheck(doc, target, findLiveChatScroller(doc, target) ?? scrollerNow, sleep);
+        const second = await scrollAndCheck(doc, target, findLiveChatScroller(doc, target, root) ?? scrollerNow, sleep);
         highlight(target, doc, options.highlightMs ?? 3000);
-        diag.after = Number((findLiveChatScroller(doc, target) ?? scrollerNow)?.scrollTop ?? 0);
+        diag.after = Number((findLiveChatScroller(doc, target, root) ?? scrollerNow)?.scrollTop ?? 0);
         if (second.ok) {
           return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll", moved: second.moved || first.moved };
         }
@@ -562,7 +586,7 @@ export async function jumpToTurn(target = {}, options = {}) {
     const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     await sleep(Number.isFinite(options.openWaitMs) ? options.openWaitMs : 1200);
   }
-  return locateTurn(turn, options);
+  return locateTurn(turn, { ...options, conversationSessionId: currentSessionId });
 }
 
 /**

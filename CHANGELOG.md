@@ -2,6 +2,15 @@
 
 本项目遵循语义化版本（SemVer）。
 
+## 0.2.11（2026-12-02）
+
+- **修「多会话面板下滚错对象」**（v1.50 / B-77）：按你说的读了 DSH 源码（`app.asar` 里 `ConversationRoot` 的真实结构）：
+  - 每个会话面板是 `[data-conversation-session="<id>"]`，里面才是 `<div data-conversation-scroll>`；
+  - 宿主自己的 `ChatViewport.write()` 也是 `this.elements.scroller.scrollTop = top`（`scroller = list.closest('[data-conversation-scroll]')`）——所以「设 scrollTop」这条路本身没错；
+  - 但页面上**同时挂着多个会话面板**时，`document.querySelector('[data-conversation-scroll]')` 拿到第一个，很可能是非活动、高度 0 的面板：`scrollTop` 停在 max（真机 131572），目标节点也来自那个面板（354×32 但不可见），于是滚了也白滚。
+  - 现在：`conversationScope(doc, sessionId)` 按会话 id 定位当前面板；目标节点与滚动体都从该面板取；`clientHeight === 0` 的面板一律视为不可用。
+- 测试：`node --test` **343/343**（新增：按会话 id 定位根、多面板只滚当前面板且不动其它面板）。
+
 ## 0.2.10（2026-12-02）
 
 - **滚不动就别硬滚：改走宿主轮次导航**（v1.49 / B-76）：真机诊断仍是 `容器=an3WzG_scrollBody，滚动=131572→131572` —— 容器是活的，但 `scrollTop` 写进去**前后一样**（滚动位置由宿主列表接管）。旧逻辑会反复重试 + 兜底滚动，自然一步不动。
