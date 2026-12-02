@@ -591,6 +591,17 @@
 .dsh-compass-portal .pointer-jump-status { flex: 1 1 100%; font-size: 11px; color: var(--compass-accent); }
 .dsh-compass-portal .pointer-empty { font-size: 12px; color: var(--compass-muted); }
 .dsh-compass-portal .pointer-error { margin-top: 6px; font-size: 12px; color: var(--compass-warn); overflow-wrap: anywhere; }
+/* B-67（v1.40）：跳转成功后弹窗收起，用顶部短提示交代结果 */
+.dsh-compass-portal .jump-notice {
+  margin: 6px 10px 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--compass-accent-soft, rgba(59, 130, 246, 0.12));
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 
 /* 文件锚点 */
 .dsh-compass-portal .file-chips { display: flex; gap: 6px; flex-wrap: wrap; }

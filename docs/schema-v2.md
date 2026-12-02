@@ -923,6 +923,7 @@ $DSH_HOME/storages/compass/<工作区名>-<hash>/
 - **禁止**用「用户消息条数」估计轮次：DSH 会以 user 角色注入 runtime-context / 技能清单 / agent 消息 / 子代理结果 / 工具通知 / 时间快照，计数虚高（内部实测把第 3 轮记成第 38/48 轮），导致追溯跳转永远定位不到。
 - 允许**只读**会话日志（`<DSH_HOME>/sessions/<workspace-key>/<session-id>/session.v4.jsonl.zstd`）做轮次还原与跳转核验——这是持久化数据格式，不是弃用的宿主 API（`eventAt` / `snapshotEvents` 仍禁止）。
 - **跳转前核验**：UI 点击追溯记录时先调 §3.6 的 `/session-turn`，以 `at` 为准还原真实轮次；子代理会话跳父会话。失败文案必须区分「日志缺失 / 轮次不存在 / 未渲染」，不得把没定位到说成已定位。
+- **跳转成功后关弹窗（v1.40 / B-67）**：`jumpToTurn` 返回 `ok=true` ⇒ 关闭详情弹窗并在面板顶部显示一条约 5 秒的短提示（文案取 `describeJumpStatus`）；失败/降级保持弹窗打开并显示原因。唯一判定入口是纯函数 `shouldCloseDetailAfterJump(result)`（`ok === true`），UI 不得另立口径——弹窗是视口级，留着会挡住聊天区、看不出跳没跳。
 - `turn` 只落数字、不落来源；不参与校验。
 
 ### 6.5 证据要求

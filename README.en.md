@@ -33,7 +33,7 @@ You remember a design discussion, but you cannot find the ID or context — you 
 
 - **Exact original words + session**: it does not "remember" — the original words are read back **verbatim** from the session log, while the session and turn come from the task-board trace chain. The screenshot shows that exact line (seq 149), the time (17:13) and the session link.
 - **Honest when nothing was recorded**: if it was only discussed and never written to the board, it says "no matching ID, no ruling, nothing landed" instead of making one up (the lower half of the screenshot is exactly that case).
-- **One-click jump**: click "jump to turn 97" in the trace chain to return to the scene — it really scrolls and verifies visibility, and reports failure honestly instead of claiming "located" when it is not.
+- **One-click jump**: click "jump to turn 97" in the trace chain to return to the scene — it really scrolls and verifies visibility, and **closes the detail dialog once the jump succeeds** (a short banner tells you which turn you landed on, including "resolved by time" corrections); failures keep the dialog open with the reason instead of claiming "located" when it is not.
 
 ![Task detail: trace-chain jump + file anchors + copy ID](docs/images/find-context-board.png)
 

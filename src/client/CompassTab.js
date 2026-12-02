@@ -26,7 +26,7 @@ import { collectTrashed, pruneTrashed } from "../core/tree.js";
 import { formatHandoff, requirementIdOf } from "./copy-format.js";
 import { describeBundle, summarizeBundle } from "./bundle-view.js";
 import { extractFileAnchors, fileAddressFor } from "./file-anchor.js";
-import { SESSION_STATES, describeSessionLink, isValidSessionId, pointerRow, resolveSessionLinkState } from "./pointer-view.js";
+import { SESSION_STATES, describeSessionLink, isValidSessionId, pointerRow, resolveSessionLinkState, shouldCloseDetailAfterJump } from "./pointer-view.js";
 import { describeJumpStatus } from "./turn-jump.js";
 import { normalizePrefs, persistableExpanded, toggleExpanded } from "./ui-state.js";
 import { POLL_INTERVAL_MS, shouldFetchNow, shouldPoll } from "./polling.js";
@@ -799,8 +799,8 @@ function NoteEditor({ value, status, onChange }) {
   );
 }
 
-/** 单条追溯指针行（B-43/B-50/B-61）：可用会话可跳转；带 turn 时定位该轮并高亮；失败明确提示。 */
-function PointerRow({ pointer, index, getSessionLinkState, hostSession, openSession, jumpToTurn, onJumpError, cwd }) {
+/** 单条追溯指针行（B-43/B-50/B-61/B-67）：可用会话可跳转；带 turn 时定位该轮并高亮；失败明确提示。 */
+function PointerRow({ pointer, index, getSessionLinkState, hostSession, openSession, jumpToTurn, onJumpError, onJumped, cwd }) {
   const row = pointerRow(pointer, index);
   const snapshotState =
     typeof getSessionLinkState === "function" ? getSessionLinkState(row.session) : SESSION_STATES.UNSUPPORTED;
@@ -826,6 +826,12 @@ function PointerRow({ pointer, index, getSessionLinkState, hostSession, openSess
       return;
     }
     const text = describeJumpStatus(result, result?.plan ?? null);
+    // B-67 / v1.40：跳转成功才关弹窗（否则弹窗挡住聊天，看不到到底跳没跳）；
+    // 失败留在弹窗里显示原因，绝不把失败当成已定位。
+    if (shouldCloseDetailAfterJump(result)) {
+      onJumped?.(text || "已定位并高亮");
+      return;
+    }
     setStatus(text || (result?.ok ? "已定位并高亮" : "未能定位该轮次"));
     if (result?.reason === "open-failed") onJumpError?.("打开会话失败：宿主未提供会话跳转");
   };
@@ -883,6 +889,7 @@ function DetailPanel({
   getSessionLinkState,
   openSession,
   jumpToTurn,
+  onJumped,
   fileAnchors,
   onOpenFile,
   collision,
@@ -1009,7 +1016,8 @@ function DetailPanel({
                   openSession,
                   jumpToTurn,
                   cwd,
-                  onJumpError: setJumpError
+                  onJumpError: setJumpError,
+                  onJumped
                 })
               )
             ),
@@ -1159,6 +1167,13 @@ export function CompassTab(props) {
   const [rememberExpand, setRememberExpand] = useState(false);
   const [expanded, setExpanded] = useState({});
   const [detailId, setDetailId] = useState(null);
+  // B-67（v1.40）：跳转成功后弹窗自动收起，用一条顶部短提示交代结果（含「按时间还原」等文案）
+  const [jumpNotice, setJumpNotice] = useState("");
+  useEffect(() => {
+    if (!jumpNotice) return undefined;
+    const timer = setTimeout(() => setJumpNotice(""), 5000);
+    return () => clearTimeout(timer);
+  }, [jumpNotice]);
   const [detail, setDetail] = useState(null);
   const [noteState, setNoteState] = useState({ text: "", status: { state: "idle" } });
   const [error, setError] = useState(null);
@@ -1735,6 +1750,7 @@ useEffect(() => {
       onOpenSettings: () => setSettingsOpen(true)
     }),
     h(PinnedList, { items: pinned, onJump: jumpTo }),
+    jumpNotice ? h("div", { className: "jump-notice", role: "status" }, jumpNotice) : null,
     initialized && boardTree && (boardTree.root?.children?.length ?? 0) === 0
       ? h(EmptyState, {
           kind: "empty",
@@ -1818,6 +1834,11 @@ useEffect(() => {
           getSessionLinkState: props.getSessionLinkState,
           openSession: props.openSession,
           jumpToTurn: props.jumpToTurn,
+          onJumped: (text) => {
+            // 先关弹窗再显示提示：跳转已把聊天滚到目标轮次，弹窗不能继续挡着
+            setDetailId(null);
+            setJumpNotice(text || "已定位并高亮");
+          },
           fileAnchors,
           onOpenFile: openFileAnchor,
           collision: detailCollision,

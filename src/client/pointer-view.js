@@ -68,6 +68,16 @@ export function resolveSessionLinkState(snapshotState, hostExists) {
 }
 
 /**
+ * 跳转成功后是否关闭详情弹窗（v1.40 / B-67）。
+ * 只有「真的定位到轮次」才关：弹窗会挡住聊天，用户看不到高亮；
+ * 失败/降级一律留在弹窗里展示原因（不静默、不谎报成已定位）。
+ * @param {{ok?: boolean}|null|undefined} result
+ */
+export function shouldCloseDetailAfterJump(result) {
+  return result?.ok === true;
+}
+
+/**
  * 降级文案（不可跳转时可见提示，不静默失败）。
  * @param {string} state
  */

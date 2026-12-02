@@ -13,6 +13,7 @@ import {
   pointerRow,
   resolveSessionLinkState,
   sessionLinkState,
+  shouldCloseDetailAfterJump,
   shortSessionId
 } from "../src/client/pointer-view.js";
 
@@ -103,4 +104,13 @@ test("pointerRow：轮次只在合法非负整数时显示，note/session 缺失
   assert.equal(weird.turn, null);
   assert.equal(weird.note, "");
   assert.equal(weird.at, "");
+});
+
+test("shouldCloseDetailAfterJump：只有真正定位到轮次才关闭详情弹窗（v1.40 / B-67）", () => {
+  assert.equal(shouldCloseDetailAfterJump({ ok: true, reason: "located", turn: 12 }), true);
+  assert.equal(shouldCloseDetailAfterJump({ ok: false, reason: "scroll-failed", turn: 12 }), false, "滚动失败不关：留弹窗看原因");
+  assert.equal(shouldCloseDetailAfterJump({ ok: false, reason: "open-failed" }), false);
+  assert.equal(shouldCloseDetailAfterJump({ ok: false, reason: "unsupported" }), false);
+  assert.equal(shouldCloseDetailAfterJump(null), false);
+  assert.equal(shouldCloseDetailAfterJump(undefined), false);
 });
