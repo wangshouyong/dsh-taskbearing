@@ -217,11 +217,39 @@ async function scrollAndCheck(doc, target, scroller, sleep) {
 }
 
 /**
+ * 是否是「给读屏器用的隐形镜像」等不可见容器（B-74 / v1.47）。
+ * 真机诊断抓到：选中的滚动容器是 `*_visuallyHidden`（sr-only，1x1），对它设 scrollTop 读回值不变，
+ * 目标永远「不可见」——所以候选容器与目标节点都必须排除这类隐形节点。
+ * @param {any} el @param {any} [doc]
+ */
+export function isVisuallyHidden(el, doc = el?.ownerDocument) {
+  if (!el) return true;
+  const className = typeof el.className === "string" ? el.className : "";
+  if (/(visually[-_]?hidden|sr-only|a11y-hidden)/i.test(className)) return true;
+  const view = doc?.defaultView ?? null;
+  const style = typeof view?.getComputedStyle === "function" ? view.getComputedStyle(el) : null;
+  if (style) {
+    if (style.visibility === "hidden" || style.display === "none") return true;
+    if (Number(style.opacity) === 0) return true;
+    if (String(style.clipPath ?? "").includes("inset(50%)")) return true;
+  }
+  const rect = el.getBoundingClientRect?.();
+  if (rect && (Number(rect.width) <= 1 || Number(rect.height) <= 1)) return true;
+  const rects = el.getClientRects?.();
+  if (rects && rects.length === 0) return true;
+  // 只对真实 DOM 生效（测试替身可能没有 clientHeight/clientWidth）
+  if (typeof el.clientHeight === "number" && el.clientHeight > 0 && el.clientHeight < 8) return true;
+  if (typeof el.clientWidth === "number" && el.clientWidth > 0 && el.clientWidth < 8) return true;
+  return false;
+}
+
+/**
  * 找「真的能滚」的聊天容器（B-69 / v1.42）。
  * 宿主 DOM 有两层：外层 `[data-conversation-scroll]` 标记 + 内层滚动层（实测内层在标记下会退化成
  * `overflow: clip visible`，滚动其实在外层或页面级容器上）。只看 computed overflow 会挑错对象：
  * 对不可滚的容器设 scrollTop 是空操作，目标轮次永远「不可见」→ 误报「锚定拦截了滚动」。
- * 这里按候选顺序做「设置 scrollTop 能否读回」的活性探测（+1px 后立刻还原），挑真正响应的那个。
+ * 这里按候选顺序做「设置 scrollTop 能否读回」的活性探测（+1px 后立刻还原），挑真正响应的那个；
+ * **隐形镜像（sr-only/1x1）一律跳过**（B-74）。
  * @param {any} doc @param {any} target
  */
 export function findLiveChatScroller(doc, target = null) {
@@ -244,8 +272,10 @@ export function findLiveChatScroller(doc, target = null) {
   for (const el of candidates) {
     if (!el || seen.has(el)) continue;
     seen.add(el);
+    if (isVisuallyHidden(el, doc)) continue;
     // 页面级滚动容器（html/body）的 overflow 可能是 visible，但 scrollHeight 会大于 clientHeight
     if (Number(el.scrollHeight) <= Number(el.clientHeight)) continue;
+    if (typeof el.clientHeight === "number" && el.clientHeight < 40) continue;
     if (isLiveScroller(el)) return el;
   }
   return null;
@@ -261,7 +291,8 @@ function scrollerName(el) {
 /** 失败诊断串（B-73）：跟随 / 容器 / 导轨 / 目标尺寸 / scrollTop 前后。 */
 function describeDiag(diag) {
   if (!diag || typeof diag !== "object") return "";
-  return `（诊断：跟随=${diag.following ? "是" : "否"}，容器=${diag.scroller ?? "无"}，导轨=${diag.rail ?? "无"}，目标=${diag.rect ?? "无"}，滚动=${diag.before ?? "?"}→${diag.after ?? "?"}）`;
+  const extra = diag.candidates ? `，候选=${diag.candidates}` : "";
+  return `（诊断：跟随=${diag.following ? "是" : "否"}，容器=${diag.scroller ?? "无"}，导轨=${diag.rail ?? "无"}，目标=${diag.rect ?? "无"}${extra}，滚动=${diag.before ?? "?"}→${diag.after ?? "?"}）`;
 }
 
 /** 聊天是否处于宿主「跟随底部」状态（宿主在根节点打 data-chat-following-tail）。 */
@@ -342,10 +373,23 @@ export async function locateTurn(turn, options = {}) {
   while (now() <= deadline) {
     attempts += 1;
     if (attempts > MAX_LOCATE_ATTEMPTS) break;
-    const target = doc.querySelector?.(turnSelector(turn));
+    // 同一个 turn 可能命中多个节点（真机里有一个 sr-only 的隐形镜像），只认「可见且已渲染」的那个（B-74）
+    let nodes = Array.from(doc.querySelectorAll?.(turnSelector(turn)) ?? []);
+    if (nodes.length === 0) {
+      const only = doc.querySelector?.(turnSelector(turn)) ?? null;
+      if (only) nodes = [only];
+    }
+    let target = null;
+    for (const node of nodes) {
+      if (!isVisuallyHidden(node, doc) && isRenderable(node)) {
+        target = node;
+        break;
+      }
+    }
+    const anyTurn = nodes[0] ?? null;
     // 目标在 DOM 里但还没真正渲染（宿主延迟渲染：历史加载中/折叠时 rect 为 0 或藏在 hidden 容器里）。
     // 这时「滚到它」必然失败；正确做法是像「未渲染」一样去触发宿主加载，而不是报锚定拦截。
-    if (target && !isRenderable(target)) {
+    if (!target && anyTurn) {
       sawUnrendered = true;
       const rail = findTurnRailButton(doc, turn);
       if (rail) {
@@ -362,9 +406,9 @@ export async function locateTurn(turn, options = {}) {
         continue;
       }
       // 没有加载控件：轻推一下滚动，触发宿主懒渲染（等价于用户手动上滚几下）
-      const scroller = findLiveChatScroller(doc, target) ?? findChatScroller(doc);
+      const scroller = findLiveChatScroller(doc, anyTurn) ?? findChatScroller(doc);
       const before = Number(scroller?.scrollTop ?? 0);
-      if (scroller) {
+      if (scroller && !isVisuallyHidden(scroller, doc)) {
         try {
           scroller.scrollTop = Math.max(0, before - 300);
         } catch {
@@ -383,6 +427,7 @@ export async function locateTurn(turn, options = {}) {
       diag.scroller = scrollerName(scrollerNow);
       diag.rail = rail ? "有" : "无";
       diag.rect = box ? `${Math.round(Number(box.width ?? 0))}x${Math.round(Number(box.height ?? 0))}` : "无";
+      diag.candidates = `${nodes.length}/${nodes.filter((node) => !isVisuallyHidden(node, doc) && isRenderable(node)).length}`;
       diag.following = isFollowingTail(doc);
       diag.before = Number(scrollerNow?.scrollTop ?? 0);
       // 宿主跟随底部时，程序化滚动会被拉回；这时优先走宿主自己的轮次导航（它会 pauseFollowing + 保留锚点）

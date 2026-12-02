@@ -14,6 +14,7 @@ import {
   verifyVisible,
   isLoadEarlierLabel,
   isRenderable,
+  isVisuallyHidden,
   isTurnRailLabel,  isVisibleInScroller,
   jumpToTurn,
   locateTurn,
@@ -530,6 +531,84 @@ test("isFollowingTail：按宿主 data-chat-following-tail 判定（B-72）", ()
   assert.equal(isFollowingTail({ querySelector: (s) => (s === "[data-chat-following-tail]" ? {} : null) }), true);
   assert.equal(isFollowingTail({ querySelector: () => null }), false);
   assert.equal(isFollowingTail(null), false);
+});
+
+test("isVisuallyHidden：隐形镜像（sr-only / 1x1）不算可见节点（B-74）", () => {
+  const hidden = { className: "BpRApG_visuallyHidden", getBoundingClientRect: () => ({ width: 1, height: 1 }) };
+  const tiny = { getBoundingClientRect: () => ({ width: 1, height: 1 }) };
+  const normal = { getBoundingClientRect: () => ({ width: 354, height: 32 }) };
+  assert.equal(isVisuallyHidden(hidden), true);
+  assert.equal(isVisuallyHidden(tiny), true);
+  assert.equal(isVisuallyHidden(normal), false);
+  assert.equal(isVisuallyHidden(null), true);
+});
+
+test("findLiveChatScroller：跳过 sr-only 隐形镜像，选真正的聊天容器（B-74）", () => {
+  const hidden = { className: "BpRApG_visuallyHidden", scrollHeight: 9000, clientHeight: 600, scrollTop: 0 };
+  const real = { scrollHeight: 9000, clientHeight: 600, scrollTop: 100 };
+  const target = { parentElement: real };
+  const doc = {
+    querySelector(selector) {
+      return selector === "[data-conversation-scroll]" ? hidden : null;
+    },
+    querySelectorAll() {
+      return [];
+    },
+    scrollingElement: null,
+    documentElement: null
+  };
+  assert.equal(findLiveChatScroller(doc, target), real);
+});
+
+test("locateTurn：同一轮命中隐形镜像与真实节点 ⇒ 滚真实节点（B-74）", async () => {
+  const scroller = {
+    scrollHeight: 9000,
+    clientHeight: 600,
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800 })
+  };
+  const mirror = {
+    className: "BpRApG_visuallyHidden",
+    getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0, width: 354 }),
+    getClientRects: () => [],
+    setAttribute() {},
+    removeAttribute() {}
+  };
+  const real = {
+    className: "",
+    attrs: {},
+    getBoundingClientRect: () => ({ top: 2000 - scroller.scrollTop, bottom: 2032 - scroller.scrollTop, height: 32, width: 354 }),
+    getClientRects: () => [{}],
+    getAttribute(name) {
+      return this.attrs[name] ?? null;
+    },
+    setAttribute(name, value) {
+      this.attrs[name] = value;
+    },
+    removeAttribute(name) {
+      delete this.attrs[name];
+    }
+  };
+  const doc = {
+    head: { appendChild() {} },
+    getElementById: () => null,
+    createElement: () => ({ id: "", textContent: "", setAttribute() {} }),
+    querySelector(selector) {
+      if (selector === "[data-conversation-scroll]") return scroller;
+      if (selector.startsWith("[data-turn-tail")) return mirror;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector.startsWith("[data-turn-tail")) return [mirror, real];
+      return [];
+    }
+  };
+  scroller.ownerDocument = doc;
+  const result = await locateTurn(13, { document: doc, sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, true);
+  assert.equal(result.via, "scroll");
+  assert.equal(real.getAttribute?.("data-dsh-compass-flash"), "1");
+  assert.ok(scroller.scrollTop > 0, "滚的是真实节点（按它的位置算）");
 });
 
 test("locateTurn：跟随时点完导航仍不可见 ⇒ turn-blocked 并带诊断（B-73）", async () => {

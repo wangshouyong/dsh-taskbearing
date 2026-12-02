@@ -930,6 +930,7 @@ $DSH_HOME/storages/compass/<工作区名>-<hash>/
 - **滚动前打断 follow-tail（v1.44 / B-71）**：聊天处于「跟随底部」时宿主会把 `scrollTop` 拉回底部；任何程序化滚动前必须先 `breakFollowMode(scroller)`（在容器上派发一次合成 `wheel` 意图事件，deltaY=-1），每个滚动序列只派发一次，派发失败降级继续；否则滚动必然被拉回，并误报成「锚定拦截」。
 - **跟随底部时走宿主导航并只验收（v1.45 / B-72）**：`isFollowingTail(doc)`（检查 `data-chat-following-tail`）为真且有轮次导航按钮时，先点宿主轮次导航、落位后只调 `verifyVisible` 验收，**不得**再自行滚动（导航本身会 `pauseFollowing` + 保留锚点）；导航后仍不可见才允许补一次滚动。合成 wheel 只作辅助，不足以稳定改写宿主状态机。
 - **跳转失败自带诊断（v1.46 / B-73）**：失败结果必须带 `diag`（跟随 / 容器 / 导轨 / 目标尺寸 / `scrollTop` 前后），并区分 `turn-blocked`（已点宿主导航仍不可见）与 `scroll-failed`（容器能滚但目标进不去）；诊断只追加在失败文案里，不含会话正文。
+- **隐形镜像一律排除（v1.47 / B-74）**：`isVisuallyHidden` 判定的节点（sr-only class / 1x1 rect / `visibility:hidden` / `display:none` / `opacity:0` / `clip-path: inset(50%)` / `getClientRects()` 空 / client 尺寸 <8）不得当滚动容器、也不得当 turn 目标；同一 turn 命中多个节点只取「非隐形且已渲染」者；一个都没有才走「未渲染 → 加载」路径；诊断里 `候选=匹配/可见`。
 - `turn` 只落数字、不落来源；不参与校验。
 
 ### 6.5 证据要求
