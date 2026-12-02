@@ -560,6 +560,63 @@ test("findLiveChatScroller：跳过 sr-only 隐形镜像，选真正的聊天容
   assert.equal(findLiveChatScroller(doc, target), real);
 });
 
+test("findLiveChatScroller：停在底部（scrollTop=max）的容器仍算活容器（B-75）", () => {
+  const bottom = { scrollHeight: 9600, clientHeight: 600, scrollTop: 9000 };
+  const doc = {
+    querySelector(selector) {
+      return selector === "[data-conversation-scroll]" ? bottom : null;
+    },
+    querySelectorAll() {
+      return [];
+    },
+    scrollingElement: null,
+    documentElement: null
+  };
+  assert.equal(findLiveChatScroller(doc, null), bottom);
+});
+
+test("locateTurn：从底部跳旧轮次 ⇒ 能向上滚到目标（B-75）", async () => {
+  const scroller = {
+    scrollHeight: 9600,
+    clientHeight: 600,
+    scrollTop: 9000,
+    getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800 })
+  };
+  const target = {
+    getBoundingClientRect: () => ({ top: 2000 - scroller.scrollTop, bottom: 2032 - scroller.scrollTop, height: 32, width: 354 }),
+    getClientRects: () => [{}],
+    attrs: {},
+    getAttribute(name) {
+      return this.attrs[name] ?? null;
+    },
+    setAttribute(name, value) {
+      this.attrs[name] = value;
+    },
+    removeAttribute(name) {
+      delete this.attrs[name];
+    }
+  };
+  const doc = {
+    head: { appendChild() {} },
+    getElementById: () => null,
+    createElement: () => ({ id: "", textContent: "", setAttribute() {} }),
+    querySelector(selector) {
+      if (selector === "[data-conversation-scroll]") return scroller;
+      if (selector.startsWith("[data-turn-tail")) return target;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector.startsWith("[data-turn-tail")) return [target];
+      return [];
+    }
+  };
+  scroller.ownerDocument = doc;
+  const result = await locateTurn(13, { document: doc, sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, true);
+  assert.ok(scroller.scrollTop < 9000, "从底部向上滚动了");
+  assert.equal(isVisibleInScroller(target, scroller), true);
+});
+
 test("locateTurn：同一轮命中隐形镜像与真实节点 ⇒ 滚真实节点（B-74）", async () => {
   const scroller = {
     scrollHeight: 9000,

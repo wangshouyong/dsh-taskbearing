@@ -334,7 +334,13 @@ export function isRenderable(el) {
 function isLiveScroller(el) {
   const top = Number(el?.scrollTop ?? 0);
   try {
+    // 双向探测（B-75）：停在底部时 scrollTop+1 会被钳回原值（=max），单向探测会把「正在底部的好容器」判成不可滚
     el.scrollTop = top + 1;
+    if (Number(el.scrollTop) !== top) {
+      el.scrollTop = top;
+      return true;
+    }
+    el.scrollTop = Math.max(0, top - 1);
     const moved = Number(el.scrollTop) !== top;
     el.scrollTop = top;
     return moved;
