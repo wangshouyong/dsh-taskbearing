@@ -24,6 +24,8 @@ const SCROLL_SETTLE_MS = 260;
 const ANCHOR_RETRIES = 3;
 const ANCHOR_STABLE_MS = 180;
 const ANCHOR_TOLERANCE_PX = 4;
+/** 延迟渲染/分页时最多循环多少轮（防止 now 注入异常时死循环）。 */
+const MAX_LOCATE_ATTEMPTS = 40;
 
 export function turnSelector(turn) {
   return `[${TURN_ATTR}="${Number(turn)}"]`;
@@ -223,7 +225,25 @@ export function findLiveChatScroller(doc, target = null) {
   return null;
 }
 
-/** 容器是否真的响应 scrollTop（不可滚容器会被浏览器钳回，读回值不变）。 */
+/** 目标是否真的被渲染出来（延迟渲染/历史加载中会有 rect 但尺寸为 0，或藏在 hidden/aria-hidden 容器里）。 */
+export function isRenderable(el) {
+  if (!el) return false;
+  const rect = el.getBoundingClientRect?.();
+  if (!rect || (Number(rect.width) === 0 && Number(rect.height) === 0)) return false;
+  const rects = el.getClientRects?.();
+  if (rects && rects.length === 0) return false;
+  const view = el.ownerDocument?.defaultView ?? null;
+  let node = el;
+  while (node && node !== el.ownerDocument?.documentElement) {
+    if (node.hasAttribute?.("hidden") === true) return false;
+    if (node.getAttribute?.("aria-hidden") === "true") return false;
+    const style = typeof view?.getComputedStyle === "function" ? view.getComputedStyle(node) : null;
+    if (style && (style.visibility === "hidden" || style.display === "none")) return false;
+    node = node.parentElement ?? null;
+  }
+  return true;
+}
+
 function isLiveScroller(el) {
   const top = Number(el?.scrollTop ?? 0);
   try {
@@ -251,8 +271,44 @@ export async function locateTurn(turn, options = {}) {
   const pageWaitMs = Number.isFinite(options.pageWaitMs) ? options.pageWaitMs : 700;
   const deadline = now() + timeoutMs;
   let pages = 0;
+  let sawUnrendered = false;
+  let attempts = 0;
   while (now() <= deadline) {
+    attempts += 1;
+    if (attempts > MAX_LOCATE_ATTEMPTS) break;
     const target = doc.querySelector?.(turnSelector(turn));
+    // 目标在 DOM 里但还没真正渲染（宿主延迟渲染：历史加载中/折叠时 rect 为 0 或藏在 hidden 容器里）。
+    // 这时「滚到它」必然失败；正确做法是像「未渲染」一样去触发宿主加载，而不是报锚定拦截。
+    if (target && !isRenderable(target)) {
+      sawUnrendered = true;
+      const rail = findTurnRailButton(doc, turn);
+      if (rail) {
+        rail.click();
+        pages += 1;
+        await sleep(Math.max(pageWaitMs, 900));
+        continue;
+      }
+      const button = findLoadEarlier(doc);
+      if (button) {
+        button.click();
+        pages += 1;
+        await sleep(pageWaitMs);
+        continue;
+      }
+      // 没有加载控件：轻推一下滚动，触发宿主懒渲染（等价于用户手动上滚几下）
+      const scroller = findLiveChatScroller(doc, target) ?? findChatScroller(doc);
+      const before = Number(scroller?.scrollTop ?? 0);
+      if (scroller) {
+        try {
+          scroller.scrollTop = Math.max(0, before - 300);
+        } catch {
+          // 忽略：下面统一等待并重试
+        }
+      }
+      pages += 1;
+      await sleep(pageWaitMs);
+      continue;
+    }
     if (target) {
       const live = findLiveChatScroller(doc, target);
       const first = await scrollAndCheck(doc, target, live ?? findChatScroller(doc), sleep);
@@ -297,7 +353,11 @@ export async function locateTurn(turn, options = {}) {
     }
     await sleep(300);
   }
-  return { ok: false, reason: pages > 0 ? "timeout-after-pages" : "turn-not-rendered", pages };
+  return {
+    ok: false,
+    reason: sawUnrendered ? "turn-hidden" : pages > 0 ? "timeout-after-pages" : "turn-not-rendered",
+    pages
+  };
 }
 
 export async function jumpToTurn(target = {}, options = {}) {
@@ -405,6 +465,9 @@ export function describeJumpStatus(result, plan) {
   if (result?.reason === "scroll-failed") {
     const where = inParent ? "父会话" : "会话";
     return `已高亮第 ${target ?? requested ?? "?"} 轮，但未能滚动到该轮（宿主滚动容器的锚定拦截了滚动）；请在${where}内手动向上翻找，或再点一次`;
+  }
+  if (result?.reason === "turn-hidden") {
+    return `已找到第 ${target ?? requested ?? "?"} 轮，但宿主还没把它渲染出来（延迟渲染/历史加载中）；请稍后重试，或先在会话里向上滚一点再点`;
   }
   if (result?.reason === "turn-not-rendered" || result?.reason === "timeout-after-pages") {
     const total = Number.isInteger(meta?.turn_count) ? `（会话日志共 ${meta.turn_count} 轮）` : "";

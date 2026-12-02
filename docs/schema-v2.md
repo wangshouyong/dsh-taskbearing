@@ -926,6 +926,7 @@ $DSH_HOME/storages/compass/<工作区名>-<hash>/
 - **跳转成功后关弹窗（v1.40 / B-67）**：`jumpToTurn` 返回 `ok=true` ⇒ 关闭详情弹窗并在面板顶部显示一条约 5 秒的短提示（文案取 `describeJumpStatus`）；失败/降级保持弹窗打开并显示原因。唯一判定入口是纯函数 `shouldCloseDetailAfterJump(result)`（`ok === true`），UI 不得另立口径——弹窗是视口级，留着会挡住聊天区、看不出跳没跳。
 - **跳转稳定性（v1.41 / B-68）**：调 `jumpToTurn` 必须带 `currentSessionId`（同会话不得再走 `openSession`）；滚动后要复检「进视口 + scrollTop 稳定」，被宿主锚定/分页重排顶回去就重滚（≤3 次），不得把重排中的瞬时可见当成功；`locateTurn` 返回 `moved`，`moved=false` 时文案明说「该轮已在视野内」。
 - **滚动容器活性探测（v1.42 / B-69）**：只能对 `findLiveChatScroller()` 探测出的容器滚动/判断可见性（探测：设 `scrollTop+1` 读回再还原）；没有任何容器响应 ⇒ `reason="no-scroller"`，文案为「找不到可滚动的聊天容器」，**不得**再报「锚定拦截了滚动」；`scroll-failed` 只保留给「容器能滚但目标进不去视口」。
+- **未渲染目标先触发加载（v1.43 / B-70）**：目标节点在 DOM 但 `isRenderable()` 为假（零尺寸 / `getClientRects()` 空 / `hidden`/`aria-hidden` 祖先 / `visibility:hidden` / `display:none`）时，必须先走宿主加载（轮次导轨 → 加载更早 → 轻推滚动 300px）再重试，不得直接滚动；超时仍未见渲染 ⇒ `reason="turn-hidden"`，文案「宿主还没把它渲染出来…」，不得谎称已高亮或已定位。
 - `turn` 只落数字、不落来源；不参与校验。
 
 ### 6.5 证据要求

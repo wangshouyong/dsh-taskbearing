@@ -10,6 +10,7 @@ import {
   findTurnRailButton,
   highlight,
   isLoadEarlierLabel,
+  isRenderable,
   isTurnRailLabel,
   isVisibleInScroller,
   jumpToTurn,
@@ -199,6 +200,95 @@ test("describeJumpStatus：no-scroller 用「找不到可滚动容器」而不�
   const text = describeJumpStatus({ ok: false, reason: "no-scroller" }, { targetTurn: 1, reason: null, meta: null });
   assert.match(text, /找不到可滚动的聊天容器/);
   assert.doesNotMatch(text, /锚定拦截/);
+});
+
+test("isRenderable：零尺寸 / 藏在 hidden 容器里的节点算未渲染（B-69）", () => {
+  assert.equal(isRenderable({ getBoundingClientRect: () => ({ width: 0, height: 0 }) }), false);
+  assert.equal(isRenderable(null), false);
+  const hiddenParent = { hasAttribute: (name) => name === "hidden" };
+  const child = {
+    getBoundingClientRect: () => ({ width: 100, height: 20 }),
+    parentElement: hiddenParent
+  };
+  assert.equal(isRenderable(child), false, "祖先 hidden ⇒ 未渲染");
+  const shown = { getBoundingClientRect: () => ({ width: 100, height: 20 }), parentElement: null };
+  assert.equal(isRenderable(shown), true);
+});
+
+test("locateTurn：目标在 DOM 但还没渲染 ⇒ 先触发加载/轻推滚动，渲染后成功定位（B-69）", async () => {
+  const scroller = {
+    scrollHeight: 5000,
+    clientHeight: 500,
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500, left: 0, right: 800 })
+  };
+  let rendered = false;
+  const target = {
+    getBoundingClientRect: () => (rendered
+      ? { top: 1200 - scroller.scrollTop, bottom: 1300 - scroller.scrollTop, height: 100, width: 300 }
+      : { top: 0, bottom: 0, height: 0, width: 0 }),
+    getClientRects: () => (rendered ? [{}] : []),
+    setAttribute() {},
+    removeAttribute() {}
+  };
+  const loadBtn = {
+    textContent: "加载更早",
+    click() {
+      rendered = true;
+    }
+  };
+  const doc = {
+    head: { appendChild() {} },
+    getElementById: () => null,
+    createElement: () => ({ id: "", textContent: "", setAttribute() {} }),
+    querySelector(selector) {
+      if (selector === "[data-conversation-scroll]") return scroller;
+      if (selector.startsWith("[data-turn-tail")) return target;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === "button") return [loadBtn];
+      if (selector === "*") return [];
+      return [];
+    }
+  };
+  scroller.ownerDocument = doc;
+  const result = await locateTurn(13, { document: doc, sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, true);
+  assert.ok(result.pages >= 1, "至少触发了一次加载");
+  assert.equal(scroller.scrollTop > 0, true);
+});
+
+test("locateTurn：目标始终未渲染 ⇒ 如实报 turn-hidden，不谎报已定位（B-69）", async () => {
+  const scroller = {
+    scrollHeight: 5000,
+    clientHeight: 500,
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500, left: 0, right: 800 })
+  };
+  const target = {
+    getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0, width: 0 }),
+    getClientRects: () => [],
+    setAttribute() {},
+    removeAttribute() {}
+  };
+  const doc = {
+    head: { appendChild() {} },
+    getElementById: () => null,
+    createElement: () => ({ id: "", textContent: "", setAttribute() {} }),
+    querySelector(selector) {
+      if (selector === "[data-conversation-scroll]") return scroller;
+      if (selector.startsWith("[data-turn-tail")) return target;
+      return null;
+    },
+    querySelectorAll: () => []
+  };
+  scroller.ownerDocument = doc;
+  const result = await locateTurn(13, { document: doc, sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "turn-hidden");
+  const text = describeJumpStatus(result, { targetTurn: 13, reason: null, meta: null });
+  assert.match(text, /还没把它渲染出来/);
 });
 
 test("locateTurn：没有现成锚点、没有导轨、没有「加载更早」⇒ 超时返回原因", async () => {
