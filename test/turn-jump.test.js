@@ -173,14 +173,22 @@ test("locateTurn：目标较旧 ⇒ 逐页加载直到命中，仍要真滚到�
   assert.equal(isVisibleInScroller(target, scroller), true);
 });
 
-test("locateTurn：scrollTop 被宿主吞掉（容器不可滚）⇒ 如实报 no-scroller，不谎报「锚定拦截」", async () => {
+test("locateTurn：容器滚不动（scrollTop 前后一样）⇒ 改走宿主导航；导航也不落地则 turn-blocked", async () => {
   const { doc, scroller } = makeScroller({ turns: [3], rails: [3], ignoreScroll: true });
-  // 导轨点击也只改 scrollTop（被吞）⇒ 没有任何容器响应，必须报 no-scroller
   const result = await locateTurn(3, { document: doc, sleep: async () => {}, now: () => 0 });
   assert.equal(result.ok, false);
-  assert.equal(result.reason, "no-scroller");
+  assert.equal(result.reason, "turn-blocked");
   assert.equal(doc.querySelector(turnSelector(3)).getAttribute(FLASH_ATTR), "1", "即使没滚到也保留高亮");
   assert.equal(scroller.scrollTop, 0);
+});
+
+test("locateTurn：容器滚不动且没有轮次导航 ⇒ turn-nav-missing（提示先上滚）", async () => {
+  const { doc } = makeScroller({ turns: [3], rails: [], labels: [], ignoreScroll: true });
+  const result = await locateTurn(3, { document: doc, sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "turn-nav-missing");
+  const text = describeJumpStatus(result, { targetTurn: 3, reason: null, meta: null });
+  assert.match(text, /轮次导航没出现/);
 });
 
 test("findLiveChatScroller：跳过不响应 scrollTop 的容器，挑真的能滚的那个（B-69）", () => {

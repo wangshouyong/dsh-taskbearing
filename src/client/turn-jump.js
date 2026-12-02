@@ -281,6 +281,25 @@ export function findLiveChatScroller(doc, target = null) {
   return null;
 }
 
+/**
+ * 唤醒宿主轮次导航（B-76）：导轨只在聊天被指针进入后才挂载，程序化跳转前先派发一次 pointermove。
+ * @param {any} scroller @param {any} [doc]
+ */
+export function wakeTurnRail(scroller, doc = scroller?.ownerDocument) {
+  if (!scroller || typeof scroller.dispatchEvent !== "function") return false;
+  const view = doc?.defaultView ?? null;
+  const Pointer = view?.PointerEvent ?? (typeof PointerEvent === "function" ? PointerEvent : null);
+  try {
+    const event = Pointer
+      ? new Pointer({ type: "pointermove", bubbles: true })
+      : new Event("pointermove", { bubbles: true });
+    scroller.dispatchEvent(event);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 诊断用的容器名（class 第一段 / tagName），失败文案里带上给真机定位。 */
 function scrollerName(el) {
   if (!el) return "无";
@@ -427,8 +446,11 @@ export async function locateTurn(turn, options = {}) {
     }
     if (target) {
       const live = findLiveChatScroller(doc, target);
-      const rail = findTurnRailButton(doc, turn);
       const scrollerNow = live ?? findChatScroller(doc);
+      // 导轨可能还没挂载：先派发一次 pointermove 让宿主把轮次导航渲染出来（B-76）
+      wakeTurnRail(scrollerNow, doc);
+      await sleep(120);
+      const rail = findTurnRailButton(doc, turn);
       const box = target.getBoundingClientRect?.();
       diag.scroller = scrollerName(scrollerNow);
       diag.rail = rail ? "有" : "无";
@@ -456,28 +478,42 @@ export async function locateTurn(turn, options = {}) {
       if (first.ok) {
         return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll", moved: first.moved };
       }
-      // 2) 宿主自己的轮次导航（走 ChatNavigation，处理锚定/加载）；导航后再校一次可见性，
-      //    但**不要再滚**——否则会把宿主刚落好的位置又滚走（这正是跟随时一直失败的原因）
-      if (rail) {
-        rail.click();
+      // 容器「活着但滚不动」（真机：scrollTop 写了不生效、前后一模一样）⇒ 说明滚动被宿主列表接管，
+      // 别再来回硬滚；改用宿主的轮次导航 / 历史加载（B-76）
+      const stuck = diag.before === diag.after;
+      let railNow = rail ?? findTurnRailButton(doc, turn);
+      for (let attempt = 0; attempt < (stuck ? 6 : 1) && !railNow; attempt += 1) {
+        const more = findLoadEarlier(doc);
+        if (!more) break;
+        more.click();
+        pages += 1;
         await sleep(Math.max(pageWaitMs, 900));
-        const scrollerNow2 = findLiveChatScroller(doc, target) ?? findChatScroller(doc);
-        diag.after = Number(scrollerNow2?.scrollTop ?? 0);
-        if (await verifyVisible(target, scrollerNow2, sleep, 12)) {
+        railNow = findTurnRailButton(doc, turn);
+      }
+      if (railNow) {
+        railNow.click();
+        pages += 1;
+        await sleep(Math.max(pageWaitMs, 900));
+        const scrollerAfterRail = findLiveChatScroller(doc, target) ?? findChatScroller(doc);
+        diag.after = Number(scrollerAfterRail?.scrollTop ?? 0);
+        if (await verifyVisible(target, scrollerAfterRail, sleep, 12)) {
           highlight(target, doc, options.highlightMs ?? 3000);
           return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: true };
         }
-        const second = await scrollAndCheck(doc, target, scrollerNow2, sleep);
+      }
+      if (!stuck) {
+        // 容器能滚但目标仍进不去：允许最后补一次滚动（非「滚不动」情形）
+        const second = await scrollAndCheck(doc, target, findLiveChatScroller(doc, target) ?? scrollerNow, sleep);
         highlight(target, doc, options.highlightMs ?? 3000);
-        diag.after = Number((findLiveChatScroller(doc, target) ?? scrollerNow2)?.scrollTop ?? 0);
+        diag.after = Number((findLiveChatScroller(doc, target) ?? scrollerNow)?.scrollTop ?? 0);
         if (second.ok) {
-          return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: second.moved || first.moved };
+          return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll", moved: second.moved || first.moved };
         }
       }
       return {
         ok: false,
-        // 没有任何容器响应 scrollTop ⇒ 是「找不到可滚对象」，不该说成「锚定拦截了滚动」
-        reason: live === null ? "no-scroller" : "scroll-failed",
+        // 容器滚不动（stuck）且导航不可用 ⇒ 明说「宿主的轮次导航没出现」，不要归因成锚定
+        reason: stuck ? (railNow ? "turn-blocked" : "turn-nav-missing") : live === null ? "no-scroller" : "scroll-failed",
         pages,
         turn: Number(turn),
         moved: first.moved,
@@ -607,6 +643,9 @@ export function describeJumpStatus(result, plan) {
     return corrected
       ? `戳记第 ${requested} 轮与日志不符，已按时间还原为第 ${target} 轮（高亮约 3 秒${inView}）`
       : `已定位第 ${target ?? result?.turn ?? "?"} 轮（高亮约 3 秒${inView}）`;
+  }
+  if (result?.reason === "turn-nav-missing") {
+    return `已找到第 ${target ?? requested ?? "?"} 轮，但宿主的轮次导航没出现（历史还没加载完）；请先在会话里向上滚一点再点${describeDiag(result?.diag)}`;
   }
   if (result?.reason === "turn-blocked") {
     return `已点宿主的轮次导航，但第 ${target ?? requested ?? "?"} 轮仍未进视口${describeDiag(result?.diag)}`;

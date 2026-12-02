@@ -932,6 +932,7 @@ $DSH_HOME/storages/compass/<工作区名>-<hash>/
 - **跳转失败自带诊断（v1.46 / B-73）**：失败结果必须带 `diag`（跟随 / 容器 / 导轨 / 目标尺寸 / `scrollTop` 前后），并区分 `turn-blocked`（已点宿主导航仍不可见）与 `scroll-failed`（容器能滚但目标进不去）；诊断只追加在失败文案里，不含会话正文。
 - **隐形镜像一律排除（v1.47 / B-74）**：`isVisuallyHidden` 判定的节点（sr-only class / 1x1 rect / `visibility:hidden` / `display:none` / `opacity:0` / `clip-path: inset(50%)` / `getClientRects()` 空 / client 尺寸 <8）不得当滚动容器、也不得当 turn 目标；同一 turn 命中多个节点只取「非隐形且已渲染」者；一个都没有才走「未渲染 → 加载」路径；诊断里 `候选=匹配/可见`。
 - **活性探测必须双向（v1.48 / B-75）**：判断容器可滚时，`scrollTop+1` 被钳回（停在底部 `top===max`）必须再试 `top-1`；任一方向读回变化即判活并还原原值，不得只用 `+1`，否则「正停在底部的好容器」会被误判为不可滚并报 `no-scroller`。
+- **滚不动改走宿主导航（v1.49 / B-76）**：`scrollTop` 前后相等（stuck）时不得重复硬滚；先 `wakeTurnRail`（派发 `pointermove`）唤醒轮次导航，缺失时循环「加载更早」≤6 次重找；点击导航后只 `verifyVisible` 验收不重滚；仍不可用 ⇒ `reason="turn-nav-missing"`，文案「宿主的轮次导航没出现…请先向上滚一点」，不得归因为锚定拦截。
 - `turn` 只落数字、不落来源；不参与校验。
 
 ### 6.5 证据要求
