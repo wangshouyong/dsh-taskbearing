@@ -251,6 +251,23 @@ export function findLiveChatScroller(doc, target = null) {
   return null;
 }
 
+/** 聊天是否处于宿主「跟随底部」状态（宿主在根节点打 data-chat-following-tail）。 */
+export function isFollowingTail(doc) {
+  return Boolean(doc?.querySelector?.("[data-chat-following-tail]"));
+}
+
+/**
+ * 轮询确认目标是否进入视口（不滚动）。宿主轮次导航落位后用它验收，避免我们再把位置滚走。
+ * @param {any} target @param {any} scroller @param {(ms:number)=>Promise<void>} sleep @param {number} [tries]
+ */
+export async function verifyVisible(target, scroller, sleep, tries = 3) {
+  for (let i = 0; i < tries; i += 1) {
+    if (!scroller || isVisibleInScroller(target, scroller)) return true;
+    await sleep(200);
+  }
+  return false;
+}
+
 /** 目标是否真的被渲染出来（延迟渲染/历史加载中会有 rect 但尺寸为 0，或藏在 hidden/aria-hidden 容器里）。 */
 export function isRenderable(el) {
   if (!el) return false;
@@ -337,17 +354,33 @@ export async function locateTurn(turn, options = {}) {
     }
     if (target) {
       const live = findLiveChatScroller(doc, target);
+      const rail = findTurnRailButton(doc, turn);
+      // 宿主跟随底部时，程序化滚动会被拉回；这时优先走宿主自己的轮次导航（它会 pauseFollowing + 保留锚点）
+      if (isFollowingTail(doc) && rail) {
+        rail.click();
+        pages += 1;
+        await sleep(Math.max(pageWaitMs, 900));
+        if (await verifyVisible(target, findLiveChatScroller(doc, target) ?? findChatScroller(doc), sleep)) {
+          highlight(target, doc, options.highlightMs ?? 3000);
+          return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: true };
+        }
+      }
       const first = await scrollAndCheck(doc, target, live ?? findChatScroller(doc), sleep);
       highlight(target, doc, options.highlightMs ?? 3000);
       if (first.ok) {
         return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll", moved: first.moved };
       }
-      // 2) 宿主自己的轮次导航（走 ChatNavigation，处理锚定/加载），再校正到轮次尾巴
-      const rail = findTurnRailButton(doc, turn);
+      // 2) 宿主自己的轮次导航（走 ChatNavigation，处理锚定/加载）；导航后再校一次可见性，
+      //    但**不要再滚**——否则会把宿主刚落好的位置又滚走（这正是跟随时一直失败的原因）
       if (rail) {
         rail.click();
         await sleep(Math.max(pageWaitMs, 900));
-        const second = await scrollAndCheck(doc, target, findLiveChatScroller(doc, target) ?? findChatScroller(doc), sleep);
+        const scrollerNow = findLiveChatScroller(doc, target) ?? findChatScroller(doc);
+        if (await verifyVisible(target, scrollerNow, sleep)) {
+          highlight(target, doc, options.highlightMs ?? 3000);
+          return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: true };
+        }
+        const second = await scrollAndCheck(doc, target, scrollerNow, sleep);
         highlight(target, doc, options.highlightMs ?? 3000);
         if (second.ok) {
           return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: second.moved || first.moved };

@@ -10,6 +10,8 @@ import {
   findTurnRailButton,
   highlight,
   breakFollowMode,
+  isFollowingTail,
+  verifyVisible,
   isLoadEarlierLabel,
   isRenderable,
   isTurnRailLabel,  isVisibleInScroller,
@@ -522,6 +524,57 @@ test("locateTurn：滚动前先打断 follow-tail（宿主在自动跟随时会�
   const result = await locateTurn(3, { document: doc, sleep: async () => {}, now: () => 0 });
   assert.equal(result.ok, true);
   assert.ok(events.includes("wheel"), "滚动前派发过 wheel 意图");
+});
+
+test("isFollowingTail：按宿主 data-chat-following-tail 判定（B-72）", () => {
+  assert.equal(isFollowingTail({ querySelector: (s) => (s === "[data-chat-following-tail]" ? {} : null) }), true);
+  assert.equal(isFollowingTail({ querySelector: () => null }), false);
+  assert.equal(isFollowingTail(null), false);
+});
+
+test("locateTurn：跟随底部时优先走宿主轮次导航并验收，不再自己滚（B-72）", async () => {
+  const scroller = {
+    scrollHeight: 5000,
+    clientHeight: 500,
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500, left: 0, right: 800 })
+  };
+  const target = {
+    getBoundingClientRect: () => ({ top: 400 - scroller.scrollTop, bottom: 500 - scroller.scrollTop, height: 100, width: 300 }),
+    getClientRects: () => [{}],
+    setAttribute() {},
+    removeAttribute() {}
+  };
+  let railClicks = 0;
+  const rail = {
+    getAttribute: (name) => (name === "aria-label" ? "跳转到第 1 轮" : null),
+    textContent: "",
+    click() {
+      railClicks += 1;
+      scroller.scrollTop = 50; // 宿主落位：目标进入视口（顶部对齐附近）
+    }
+  };
+  const doc = {
+    head: { appendChild() {} },
+    getElementById: () => null,
+    createElement: () => ({ id: "", textContent: "", setAttribute() {} }),
+    querySelector(selector) {
+      if (selector === "[data-conversation-scroll]") return scroller;
+      if (selector === "[data-chat-following-tail]") return {};
+      if (selector.startsWith("[data-turn-tail")) return target;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === "button") return [rail];
+      return [];
+    }
+  };
+  scroller.ownerDocument = doc;
+  const result = await locateTurn(1, { document: doc, sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, true);
+  assert.equal(result.via, "rail");
+  assert.equal(railClicks, 1);
+  assert.equal(scroller.scrollTop, 50, "没有再自己滚（否则会被拉回或滚过目标）");
 });
 
 
