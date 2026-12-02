@@ -339,6 +339,68 @@ export function findTurnRow(scope, turn) {
   return null;
 }
 
+/**
+ * 行在虚拟滚动内容里的绝对纵坐标（B-79 / v1.52）。
+ * 宿主列表是虚拟化的（`directDomUpdatesMode: 'transform'`），行用 `position:absolute` + `transform: translateY`
+ * 定位。此时 `getBoundingClientRect()` 与 scrollTop 的坐标空间容易对不上（历史加载/锚定期间尤其明显），
+ * 用它算偏移会得到「超出 max」的值而被钳死。直接沿祖先累加 translateY 更可靠。
+ * @param {any} row @param {any} scroller
+ * @param {number} extra 额外偏移（如 24px 顶部留白）
+ * @returns {number|null} 绝对 Y（相对滚动内容顶部）；拿不到返回 null
+ */
+export function rowAbsoluteTop(row, scroller, extra = 0) {
+  if (!row || !scroller) return null;
+  let y = 0;
+  let node = row;
+  while (node && node !== scroller) {
+    const transform = String(node.style?.transform ?? "");
+    const match = /translate(?:3d)?\(\s*([^)]+)\)/.exec(transform);
+    if (match) {
+      const parts = match[1].split(",").map((part) => Number.parseFloat(part));
+      const offset = parts.length >= 3 ? parts[1] : parts[0];
+      if (Number.isFinite(offset)) y += offset;
+    }
+    node = node.parentElement ?? null;
+  }
+  if (node === scroller) return Math.max(0, y - extra);
+  // 没有 transform 链：退回 rect 相对位置
+  const rect = row.getBoundingClientRect?.();
+  const base = scroller.getBoundingClientRect?.();
+  if (!rect || !base) return null;
+  return Math.max(0, Number(scroller.scrollTop ?? 0) + Number(rect.top) - Number(base.top) - extra);
+}
+
+/**
+ * 强制宿主动一下布局，触发它的 ResizeObserver 重新 measure（B-80 / v1.52）。
+ * 社区同类问题（TanStack Virtual #1330 / #1267、DSH Discussion #6213、dsh-lan-guard）的共同结论：
+ * 虚拟列表在「内容尺寸还没 commit 到 sizer」时，浏览器会把 scrollTop 写入钳到**旧的 max**，
+ * 于是目标轮次永远到不了。宿主用 ResizeObserver 观察 scroller/column，所以这里给滚动体
+ * 加 1px padding 再还原，逼它重新量一次（幂等、可回退、不动宿主逻辑）。
+ * @param {any} scroller @param {any} [doc]
+ * @returns {boolean} 是否成功触发
+ */
+export function forceRemeasure(scroller, doc = scroller?.ownerDocument) {
+  if (!scroller?.style) return false;
+  try {
+    const prev = scroller.style.paddingBottom;
+    scroller.style.paddingBottom = prev === "1px" ? "2px" : "1px";
+    const view = doc?.defaultView ?? null;
+    const raf = view?.requestAnimationFrame ?? (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null);
+    const restore = () => {
+      try {
+        scroller.style.paddingBottom = prev;
+      } catch {
+        // 忽略：还原失败不影响下一次跳转
+      }
+    };
+    if (raf) raf(() => raf(restore));
+    else setTimeout(restore, 32);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 诊断用的容器名（class 第一段 / tagName），失败文案里带上给真机定位。 */
 function scrollerName(el) {
   if (!el) return "无";
@@ -554,6 +616,30 @@ export async function locateTurn(turn, options = {}) {
         diag.after = Number((findLiveChatScroller(doc, target, root) ?? scrollerNow)?.scrollTop ?? 0);
         if (second.ok) {
           return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll", moved: second.moved || first.moved };
+        }
+      } else {
+        // 滚不动且导航也没有：像用户那样「先往上滚一屏」——这会触发宿主的历史加载，
+        // 目标行的 rect 也才有意义；下一轮再按行对齐（B-79）
+        const nudges = Number(diag.nudges ?? 0) + 1;
+        diag.nudges = nudges;
+        if (nudges <= 8) {
+          // 先逼宿主重新量一次（社区同款问题：sizer 没 commit，写入被钳到旧 max）
+          if (nudges === 1) forceRemeasure(scrollerNow, doc);
+          const height = Number(scrollerNow?.clientHeight ?? 600) || 600;
+          const up = Math.max(200, height * 0.8);
+          const before = Number(scrollerNow?.scrollTop ?? 0);
+          try {
+            scrollerNow.scrollTop = Math.max(0, before - up);
+          } catch {
+            // 忽略：下一轮继续判定
+          }
+          const more = findLoadEarlier(doc);
+          if (more) {
+            more.click();
+            pages += 1;
+          }
+          await sleep(400);
+          continue;
         }
       }
       return {

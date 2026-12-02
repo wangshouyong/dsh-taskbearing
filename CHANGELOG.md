@@ -2,6 +2,15 @@
 
 本项目遵循语义化版本（SemVer）。
 
+## 0.2.13（2026-12-02）
+
+- **钳写补偿：强制宿主重新 measure 再跳**（v1.52 / B-80）：按用户提示查了社区，三处公开证据指向同一根因——虚拟列表在「新内容尺寸还没 commit 到 sizer」时，浏览器会把 `scrollTop` 写入**钳到旧 max**，且不触发 scroll 事件纠正：
+  - TanStack Virtual [PR #1330](https://github.com/TanStack/virtual/pull/1330) / [issue #1267](https://github.com/TanStack/virtual/issues/1267)；
+  - DSH [Discussion #6213](https://github.com/deepseek-ai/deepseek-harness/discussions/6213)：上游同样跳不到第一个发言，master `c291e79` 修复；
+  - [dsh-lan-guard 的 0.2.0-rc.1 滚动裁剪报告](https://raw.githubusercontent.com/idoall/dsh-lan-guard/33192d2ca6abc774c0fd85d10e72b3a8a083bafd/docs/upstream-dsh-0.2.0-rc.1-session-scroll.md)：内层 `overflow:hidden` 锁高截断内容高度。
+  - 本版做法：检测到钳写（前后 `scrollTop` 相等）后，`forceRemeasure(scroller)` 用 1px padding 往返触发宿主 `ResizeObserver` 重新 measure，再做一次真实上滚触发重排，然后重试行对齐（≤8 次）。
+- 测试：`node --test` **345/345**（新增 `forceRemeasure` 加 1px 后还原）。
+
 ## 0.2.12（2026-12-02）
 
 - **改用宿主自己的行定位（`[data-chat-turn]`）**（v1.51 / B-78）：面板已经是对的（`an3WzG_scrollBody` 就是 `overflow-y:auto` 的会话滚动体），但 `滚动=131572→131572` 一步不动。读源码发现 `ChatViewport.scrollToTurn(turn)` 是拿 **`[data-chat-turn]` 行**对齐（`align(row, 24, turn)`），而 `[data-turn-tail]` 只是尾巴——它可能挂在视口外，按它的 rect 算偏移会被 `Math.min(max, target)` 钳到 max，于是「写了 scrollTop 但等于没写」。

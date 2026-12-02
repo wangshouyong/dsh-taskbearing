@@ -935,6 +935,7 @@ $DSH_HOME/storages/compass/<工作区名>-<hash>/
 - **滚不动改走宿主导航（v1.49 / B-76）**：`scrollTop` 前后相等（stuck）时不得重复硬滚；先 `wakeTurnRail`（派发 `pointermove`）唤醒轮次导航，缺失时循环「加载更早」≤6 次重找；点击导航后只 `verifyVisible` 验收不重滚；仍不可用 ⇒ `reason="turn-nav-missing"`，文案「宿主的轮次导航没出现…请先向上滚一点」，不得归因为锚定拦截。
 - **只在当前会话根内操作（v1.50 / B-77）**：宿主每个会话面板都有独立的 `[data-conversation-session="<id>"]` 与其内的 `[data-conversation-scroll]`；目标节点与滚动体都必须取自当前会话那棵作用域，`clientHeight === 0` 的面板视为不可用；多面板同时挂载时不得对其它会话面板滚动或高亮。
 - **定位目标用 `[data-chat-turn]` 行（v1.51 / B-78）**：优先用会话作用域内「非隐形且已渲染」的 `[data-chat-turn="<N>"]` 行做定位目标（与宿主 `ChatViewport.scrollToTurn` 同口径）；没有行时才退回 `[data-turn-tail]` 尾巴节点——尾巴可能挂在视口外，按它算偏移会钳到 max，表现为「写了 scrollTop 但不动」。
+- **钳写必须补偿（v1.52 / B-80）**：写入前后 `scrollTop` 相等（被钳到旧 max）时，必须先 `forceRemeasure(scroller)`（给滚动体加 1px `padding-bottom` 再还原，触发宿主 `ResizeObserver` 重新 measure），再做一次真实上滚触发重排，然后重试行对齐；≤8 次；不得把钳写直接当成「宿主不可滚」放弃。社区同源证据：TanStack Virtual #1330 / #1267、DSH Discussion #6213、dsh-lan-guard 的 0.2.0-rc.1 滚动裁剪报告。
 - `turn` 只落数字、不落来源；不参与校验。
 
 ### 6.5 证据要求
