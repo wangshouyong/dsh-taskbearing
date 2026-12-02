@@ -189,6 +189,54 @@ async function scrollAndCheck(doc, target, scroller, sleep) {
 }
 
 /**
+ * 找「真的能滚」的聊天容器（B-69 / v1.42）。
+ * 宿主 DOM 有两层：外层 `[data-conversation-scroll]` 标记 + 内层滚动层（实测内层在标记下会退化成
+ * `overflow: clip visible`，滚动其实在外层或页面级容器上）。只看 computed overflow 会挑错对象：
+ * 对不可滚的容器设 scrollTop 是空操作，目标轮次永远「不可见」→ 误报「锚定拦截了滚动」。
+ * 这里按候选顺序做「设置 scrollTop 能否读回」的活性探测（+1px 后立刻还原），挑真正响应的那个。
+ * @param {any} doc @param {any} target
+ */
+export function findLiveChatScroller(doc, target = null) {
+  const candidates = [];
+  const direct = doc?.querySelector?.(CHAT_SCROLL_SELECTOR) ?? null;
+  if (direct) candidates.push(direct);
+  let node = target?.parentElement ?? null;
+  while (node) {
+    candidates.push(node);
+    node = node.parentElement ?? null;
+  }
+  candidates.push(doc?.scrollingElement ?? doc?.documentElement ?? null);
+  if (direct) {
+    const inner = direct.querySelectorAll?.("*") ?? [];
+    for (const child of inner) {
+      if (Number(child.scrollHeight) > Number(child.clientHeight)) candidates.push(child);
+    }
+  }
+  const seen = new Set();
+  for (const el of candidates) {
+    if (!el || seen.has(el)) continue;
+    seen.add(el);
+    // 页面级滚动容器（html/body）的 overflow 可能是 visible，但 scrollHeight 会大于 clientHeight
+    if (Number(el.scrollHeight) <= Number(el.clientHeight)) continue;
+    if (isLiveScroller(el)) return el;
+  }
+  return null;
+}
+
+/** 容器是否真的响应 scrollTop（不可滚容器会被浏览器钳回，读回值不变）。 */
+function isLiveScroller(el) {
+  const top = Number(el?.scrollTop ?? 0);
+  try {
+    el.scrollTop = top + 1;
+    const moved = Number(el.scrollTop) !== top;
+    el.scrollTop = top;
+    return moved;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 定位并高亮轮次；返回真实结果（滚动失败不谎报成功）。
  * @param {number} turn
  * @param {{document?: any, sleep?: (ms:number)=>Promise<void>, now?: ()=>number, timeoutMs?: number,
@@ -206,7 +254,8 @@ export async function locateTurn(turn, options = {}) {
   while (now() <= deadline) {
     const target = doc.querySelector?.(turnSelector(turn));
     if (target) {
-      const first = await scrollAndCheck(doc, target, findChatScroller(doc), sleep);
+      const live = findLiveChatScroller(doc, target);
+      const first = await scrollAndCheck(doc, target, live ?? findChatScroller(doc), sleep);
       highlight(target, doc, options.highlightMs ?? 3000);
       if (first.ok) {
         return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll", moved: first.moved };
@@ -216,13 +265,20 @@ export async function locateTurn(turn, options = {}) {
       if (rail) {
         rail.click();
         await sleep(Math.max(pageWaitMs, 900));
-        const second = await scrollAndCheck(doc, target, findChatScroller(doc), sleep);
+        const second = await scrollAndCheck(doc, target, findLiveChatScroller(doc, target) ?? findChatScroller(doc), sleep);
         highlight(target, doc, options.highlightMs ?? 3000);
         if (second.ok) {
           return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: second.moved || first.moved };
         }
       }
-      return { ok: false, reason: "scroll-failed", pages, turn: Number(turn), moved: first.moved };
+      return {
+        ok: false,
+        // 没有任何容器响应 scrollTop ⇒ 是「找不到可滚对象」，不该说成「锚定拦截了滚动」
+        reason: live === null ? "no-scroller" : "scroll-failed",
+        pages,
+        turn: Number(turn),
+        moved: first.moved
+      };
     }
     // 目标未渲染：优先点宿主轮次导轨（它会自动加载历史），再退化到「加载更早」
     const rail = findTurnRailButton(doc, turn);
@@ -342,6 +398,9 @@ export function describeJumpStatus(result, plan) {
     return corrected
       ? `戳记第 ${requested} 轮与日志不符，已按时间还原为第 ${target} 轮（高亮约 3 秒${inView}）`
       : `已定位第 ${target ?? result?.turn ?? "?"} 轮（高亮约 3 秒${inView}）`;
+  }
+  if (result?.reason === "no-scroller") {
+    return `已高亮第 ${target ?? requested ?? "?"} 轮，但当前视图找不到可滚动的聊天容器（宿主的滚动被页面/框架接管）；请手动滚动或再点一次`;
   }
   if (result?.reason === "scroll-failed") {
     const where = inParent ? "父会话" : "会话";

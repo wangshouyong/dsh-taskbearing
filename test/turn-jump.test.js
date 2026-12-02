@@ -5,6 +5,7 @@ import {
   FLASH_ATTR,
   describeJumpStatus,
   findChatScroller,
+  findLiveChatScroller,
   findLoadEarlier,
   findTurnRailButton,
   highlight,
@@ -168,14 +169,36 @@ test("locateTurn：目标较旧 ⇒ 逐页加载直到命中，仍要真滚到�
   assert.equal(isVisibleInScroller(target, scroller), true);
 });
 
-test("locateTurn：scrollTop 被宿主吞掉（滚动失败）⇒ 用宿主轮次导轨兜底", async () => {
+test("locateTurn：scrollTop 被宿主吞掉（容器不可滚）⇒ 如实报 no-scroller，不谎报「锚定拦截」", async () => {
   const { doc, scroller } = makeScroller({ turns: [3], rails: [3], ignoreScroll: true });
-  // 导轨点击也只改 scrollTop（被吞）⇒ 必须如实返回 scroll-failed，不能谎报 ok
+  // 导轨点击也只改 scrollTop（被吞）⇒ 没有任何容器响应，必须报 no-scroller
   const result = await locateTurn(3, { document: doc, sleep: async () => {}, now: () => 0 });
   assert.equal(result.ok, false);
-  assert.equal(result.reason, "scroll-failed");
+  assert.equal(result.reason, "no-scroller");
   assert.equal(doc.querySelector(turnSelector(3)).getAttribute(FLASH_ATTR), "1", "即使没滚到也保留高亮");
   assert.equal(scroller.scrollTop, 0);
+});
+
+test("findLiveChatScroller：跳过不响应 scrollTop 的容器，挑真的能滚的那个（B-69）", () => {
+  const dead = { scrollHeight: 3000, clientHeight: 500 };
+  Object.defineProperty(dead, "scrollTop", { get: () => 0, set: () => {}, configurable: true });
+  const live = { scrollHeight: 3000, clientHeight: 500, scrollTop: 120 };
+  const target = { parentElement: dead };
+  const doc = {
+    querySelector(selector) { return selector === "[data-conversation-scroll]" ? dead : null; },
+    querySelectorAll() { return []; },
+    scrollingElement: null,
+    documentElement: null
+  };
+  // dead 不可滚；live 挂成 dead 的子元素（真实宿主：外层标记 + 内层滚动层）
+  dead.querySelectorAll = (sel) => (sel === "*" ? [live] : []);
+  assert.equal(findLiveChatScroller(doc, target), live);
+});
+
+test("describeJumpStatus：no-scroller 用「找不到可滚动容器」而不是「锚定拦截」", () => {
+  const text = describeJumpStatus({ ok: false, reason: "no-scroller" }, { targetTurn: 1, reason: null, meta: null });
+  assert.match(text, /找不到可滚动的聊天容器/);
+  assert.doesNotMatch(text, /锚定拦截/);
 });
 
 test("locateTurn：没有现成锚点、没有导轨、没有「加载更早」⇒ 超时返回原因", async () => {
