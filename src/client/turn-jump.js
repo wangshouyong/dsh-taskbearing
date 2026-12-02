@@ -162,6 +162,30 @@ export function highlight(el, doc = el?.ownerDocument, ms = 3000) {
 }
 
 /**
+ * 打断宿主的「自动跟随底部」模式（B-71 / v1.44）。
+ * 实测：聊天在 following-tail 状态时，任何程序化 scrollTop 都会被宿主在下一拍拉回底部
+ * （所以「稍微手动上滚一下再点」就好——用户操作会把 follow 打断）。这里用一次合成的
+ * wheel 意图事件（宿主在 scroller 上以 capture 监听 wheel/touchstart/pointerdown/keydown）
+ * 主动打断 follow，再滚我们的目标。
+ * @param {any} scroller @param {any} doc
+ * @returns {boolean} 是否成功派发
+ */
+export function breakFollowMode(scroller, doc = scroller?.ownerDocument) {
+  if (!scroller || typeof scroller.dispatchEvent !== "function") return false;
+  const view = doc?.defaultView ?? null;
+  const Wheel = view?.WheelEvent ?? (typeof WheelEvent === "function" ? WheelEvent : null);
+  try {
+    const event = Wheel
+      ? new Wheel({ type: "wheel", deltaY: -1, bubbles: true, cancelable: false })
+      : new Event("wheel", { bubbles: true });
+    scroller.dispatchEvent(event);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 滚到目标并做「稳定复检」（B-68 / v1.41）：宿主加载更早 / 锚定保持会在我们设置 scrollTop 之后
  * 再把位置顶回去（表现为「点了没动」，隔一会儿再点又好了）。所以每次滚动后：
  * 1) 等 SCROLL_SETTLE_MS 看目标是否进视口；2) 再等 ANCHOR_STABLE_MS 看 scrollTop 是否被改回；
@@ -174,6 +198,8 @@ async function scrollAndCheck(doc, target, scroller, sleep) {
   for (let attempt = 0; attempt < ANCHOR_RETRIES; attempt += 1) {
     const active = scroller ?? findChatScroller(doc);
     const before = Number(active?.scrollTop ?? 0);
+    // 先打断宿主 follow-tail，否则设了 scrollTop 也会被拉回底部
+    if (attempt === 0) breakFollowMode(active, doc);
     scrollIntoScroller(doc, target, { scroller: active });
     await sleep(SCROLL_SETTLE_MS);
     const now = scroller ?? findChatScroller(doc);

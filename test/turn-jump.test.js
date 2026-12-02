@@ -9,10 +9,10 @@ import {
   findLoadEarlier,
   findTurnRailButton,
   highlight,
+  breakFollowMode,
   isLoadEarlierLabel,
   isRenderable,
-  isTurnRailLabel,
-  isVisibleInScroller,
+  isTurnRailLabel,  isVisibleInScroller,
   jumpToTurn,
   locateTurn,
   resolveJumpTarget,
@@ -202,8 +202,7 @@ test("describeJumpStatus：no-scroller 用「找不到可滚动容器」而不�
   assert.doesNotMatch(text, /锚定拦截/);
 });
 
-test("isRenderable：零尺寸 / 藏在 hidden 容器里的节点算未渲染（B-69）", () => {
-  assert.equal(isRenderable({ getBoundingClientRect: () => ({ width: 0, height: 0 }) }), false);
+test("isRenderable：零尺寸 / 藏在 hidden 容器里的节点算未渲染（B-69）", () => {  assert.equal(isRenderable({ getBoundingClientRect: () => ({ width: 0, height: 0 }) }), false);
   assert.equal(isRenderable(null), false);
   const hiddenParent = { hasAttribute: (name) => name === "hidden" };
   const child = {
@@ -502,6 +501,27 @@ test("describeJumpStatus：moved=false 时明说「该轮已在视野内」（B-
   assert.match(text, /该轮已在视野内/);
   const moved = describeJumpStatus({ ok: true, turn: 12, moved: true }, { targetTurn: 12, reason: null, meta: null });
   assert.doesNotMatch(moved, /该轮已在视野内/);
+});
+
+test("breakFollowMode：向滚动容器派发一次 wheel 意图事件（B-71）", () => {
+  const seen = [];
+  const scroller = { dispatchEvent: (event) => { seen.push(event); return true; } };
+  assert.equal(breakFollowMode(scroller), true);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].type, "wheel");
+  assert.equal(breakFollowMode(null), false);
+});
+
+test("locateTurn：滚动前先打断 follow-tail（宿主在自动跟随时会把 scrollTop 拉回去，B-71）", async () => {
+  const { doc, scroller } = makeScroller({ turns: [3] });
+  const events = [];
+  scroller.dispatchEvent = (event) => {
+    events.push(event.type);
+    return true;
+  };
+  const result = await locateTurn(3, { document: doc, sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, true);
+  assert.ok(events.includes("wheel"), "滚动前派发过 wheel 意图");
 });
 
 
