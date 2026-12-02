@@ -414,7 +414,8 @@ function describeDiag(diag) {
   const extra = diag.candidates ? `，候选=${diag.candidates}` : "";
   const range =
     diag.absY === null || diag.max === null ? "" : `，目标Y=${diag.absY}，max=${diag.max}，超出=${diag.over}`;
-  return `（诊断：跟随=${diag.following ? "是" : "否"}，容器=${diag.scroller ?? "无"}，导轨=${diag.rail ?? "无"}，目标=${diag.rect ?? "无"}${extra}${range}，滚动=${diag.before ?? "?"}→${diag.after ?? "?"}）`;
+  const scope = diag.root ? `，会话根=${diag.root}` : "";
+  return `（诊断：跟随=${diag.following ? "是" : "否"}，容器=${diag.scroller ?? "无"}，导轨=${diag.rail ?? "无"}，目标=${diag.rect ?? "无"}${extra}${range}${scope}，滚动=${diag.before ?? "?"}→${diag.after ?? "?"}）`;
 }
 
 /** 聊天是否处于宿主「跟随底部」状态（宿主在根节点打 data-chat-following-tail）。 */
@@ -501,7 +502,9 @@ export async function locateTurn(turn, options = {}) {
     after: null,
     max: null,
     absY: null,
-    over: null
+    over: null,
+    root: root ? "有" : "无",
+    nodes: null
   };
   while (now() <= deadline) {
     attempts += 1;
@@ -513,6 +516,17 @@ export async function locateTurn(turn, options = {}) {
       const only = scope.querySelector?.(turnSelector(turn)) ?? null;
       if (only) nodes = [only];
     }
+    // B-83：会话作用域可能定位错（例如宿主没在根上打 data-conversation-session，或当前会话根是另一个面板）——
+    // 作用域内找不到时退回全文档找，挑「可见且所属滚动体也可见」的那个，并把根状态写进诊断。
+    if (nodes.length === 0 && root) {
+      const wide = Array.from(doc.querySelectorAll?.(turnSelector(turn)) ?? []);
+      const viable = wide.filter((node) => !isVisuallyHidden(node, doc) && isRenderable(node));
+      if (viable.length > 0) {
+        nodes = viable;
+        diag.root = "错";
+      }
+    }
+    diag.nodes = String(nodes.length);
     let target = null;
     for (const node of nodes) {
       if (!isVisuallyHidden(node, doc) && isRenderable(node)) {
@@ -817,7 +831,7 @@ export function describeJumpStatus(result, plan) {
   if (result?.reason === "turn-not-rendered" || result?.reason === "timeout-after-pages") {
     const total = Number.isInteger(meta?.turn_count) ? `（会话日志共 ${meta.turn_count} 轮）` : "";
     const where = inParent ? "父会话" : "会话";
-    return `已打开${where}，但未能定位第 ${target ?? requested ?? "?"} 轮${total}`;
+    return `已打开${where}，但未能定位第 ${target ?? requested ?? "?"} 轮${total}${describeDiag(result?.diag)}`;
   }
   if (result?.reason === "unsupported") return "宿主不支持会话跳转";
   return `已打开会话，但未能定位第 ${target ?? requested ?? "?"} 轮`;

@@ -938,6 +938,7 @@ $DSH_HOME/storages/compass/<工作区名>-<hash>/
 - **钳写必须补偿（v1.52 / B-80）**：写入前后 `scrollTop` 相等（被钳到旧 max）时，必须先 `forceRemeasure(scroller)`（给滚动体加 1px `padding-bottom` 再还原，触发宿主 `ResizeObserver` 重新 measure），再做一次真实上滚触发重排，然后重试行对齐；≤8 次；不得把钳写直接当成「宿主不可滚」放弃。社区同源证据：TanStack Virtual #1330 / #1267、DSH Discussion #6213、dsh-lan-guard 的 0.2.0-rc.1 滚动裁剪报告。
 - **越界先加载（v1.53 / B-81）**：失败诊断必须带 `目标Y / max / 超出`；`超出 > 0` 表示目标不在当前可滚范围内（宿主还没把这段历史纳入列表/测量），任何 `scrollTop` 写入都到不了，必须先点「加载更早」（无按钮再上滚触发自动加载）直到目标纳入范围；不得把越界归因成锚定拦截或导航缺失。
 - **提示条不得挤动列表（v1.54 / B-82）**：跳转结果提示必须是固定浮层（`position:fixed` + `pointer-events:none`），不得插入面板文档流；不得用「改聊天滚动体 padding」触发宿主 re-measure（会让宿主按 1px 变化重排分栏，面板跟着抖）。
+- **全失败路径带诊断 + 会话根回退（v1.55 / B-83）**：`turn-not-rendered` / `timeout-after-pages` 等所有失败分支都必须追加 `describeDiag`（含 `会话根` 与 `节点数`）；会话作用域内查不到目标时，必须回退全文档查找「非隐形且已渲染」的同 turn 节点并标记 `会话根=错`；不得造节点、不得改宿主 DOM。
 - `turn` 只落数字、不落来源；不参与校验。
 
 ### 6.5 证据要求
