@@ -408,11 +408,13 @@ function scrollerName(el) {
   return cls || el.tagName || el.id || "未知";
 }
 
-/** 失败诊断串（B-73）：跟随 / 容器 / 导轨 / 目标尺寸 / scrollTop 前后。 */
+/** 失败诊断串（B-73）：跟随 / 容器 / 导轨 / 目标尺寸 / scrollTop 前后；B-81 追加 absY/max/over。 */
 function describeDiag(diag) {
   if (!diag || typeof diag !== "object") return "";
   const extra = diag.candidates ? `，候选=${diag.candidates}` : "";
-  return `（诊断：跟随=${diag.following ? "是" : "否"}，容器=${diag.scroller ?? "无"}，导轨=${diag.rail ?? "无"}，目标=${diag.rect ?? "无"}${extra}，滚动=${diag.before ?? "?"}→${diag.after ?? "?"}）`;
+  const range =
+    diag.absY === null || diag.max === null ? "" : `，目标Y=${diag.absY}，max=${diag.max}，超出=${diag.over}`;
+  return `（诊断：跟随=${diag.following ? "是" : "否"}，容器=${diag.scroller ?? "无"}，导轨=${diag.rail ?? "无"}，目标=${diag.rect ?? "无"}${extra}${range}，滚动=${diag.before ?? "?"}→${diag.after ?? "?"}）`;
 }
 
 /** 聊天是否处于宿主「跟随底部」状态（宿主在根节点打 data-chat-following-tail）。 */
@@ -496,7 +498,10 @@ export async function locateTurn(turn, options = {}) {
     rail: null,
     rect: null,
     before: null,
-    after: null
+    after: null,
+    max: null,
+    absY: null,
+    over: null
   };
   while (now() <= deadline) {
     attempts += 1;
@@ -566,6 +571,14 @@ export async function locateTurn(turn, options = {}) {
       diag.candidates = `${nodes.length}/${nodes.filter((node) => !isVisuallyHidden(node, doc) && isRenderable(node)).length}`;
       diag.following = isFollowingTail(doc);
       diag.before = Number(scrollerNow?.scrollTop ?? 0);
+      // B-81：把「目标在内容里的绝对位置」与「可滚上限 max」一起记下来——
+      // 若 absY > max，说明目标超出当前可滚范围（宿主还没把它纳入列表/测量），这跟社区那些
+      // 「sizer 没 commit / 移动端裁剪」并不是同一类问题，需要先让宿主加载更多历史。
+      const maxScroll = Math.max(0, Number(scrollerNow?.scrollHeight ?? 0) - Number(scrollerNow?.clientHeight ?? 0));
+      const absY = rowAbsoluteTop(target, scrollerNow);
+      diag.max = Math.round(maxScroll);
+      diag.absY = absY === null ? null : Math.round(absY);
+      diag.over = absY === null ? null : Math.round(absY - maxScroll);
       // 宿主跟随底部时，程序化滚动会被拉回；这时优先走宿主自己的轮次导航（它会 pauseFollowing + 保留锚点）
       if (diag.following && rail) {
         rail.click();
@@ -623,7 +636,16 @@ export async function locateTurn(turn, options = {}) {
         const nudges = Number(diag.nudges ?? 0) + 1;
         diag.nudges = nudges;
         if (nudges <= 8) {
-          // 先逼宿主重新量一次（社区同款问题：sizer 没 commit，写入被钳到旧 max）
+          // 目标绝对位置超出可滚上限（absY > max）⇒ 宿主还没把它纳入可滚范围，
+          // 唯一出路是让宿主加载更多历史：先点「加载更早」，没有按钮再退回「往上滚一屏」触发自动加载（B-81）
+          const moreBtn = findLoadEarlier(doc);
+          if (diag.over !== null && diag.over > 0 && moreBtn) {
+            moreBtn.click();
+            pages += 1;
+            await sleep(Math.max(pageWaitMs, 900));
+            continue;
+          }
+          // 再试一次强制重新 measure（社区同款：sizer 没 commit 时写入被钳）
           if (nudges === 1) forceRemeasure(scrollerNow, doc);
           const height = Number(scrollerNow?.clientHeight ?? 600) || 600;
           const up = Math.max(200, height * 0.8);
