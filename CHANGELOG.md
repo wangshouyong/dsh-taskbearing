@@ -2,6 +2,12 @@
 
 本项目遵循语义化版本（SemVer）。
 
+## 0.2.12（2026-12-02）
+
+- **改用宿主自己的行定位（`[data-chat-turn]`）**（v1.51 / B-78）：面板已经是对的（`an3WzG_scrollBody` 就是 `overflow-y:auto` 的会话滚动体），但 `滚动=131572→131572` 一步不动。读源码发现 `ChatViewport.scrollToTurn(turn)` 是拿 **`[data-chat-turn]` 行**对齐（`align(row, 24, turn)`），而 `[data-turn-tail]` 只是尾巴——它可能挂在视口外，按它的 rect 算偏移会被 `Math.min(max, target)` 钳到 max，于是「写了 scrollTop 但等于没写」。
+  - 新增 `findTurnRow(scope, turn)`：优先用会话作用域内「非隐形且已渲染」的 `[data-chat-turn="<N>"]` 行；没有行才退回尾巴节点。
+- 测试：`node --test` **344/344**（新增：行在视口上方、尾巴在视口下方时按行对齐并成功滚动）。
+
 ## 0.2.11（2026-12-02）
 
 - **修「多会话面板下滚错对象」**（v1.50 / B-77）：按你说的读了 DSH 源码（`app.asar` 里 `ConversationRoot` 的真实结构）：

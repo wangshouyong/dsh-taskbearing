@@ -15,6 +15,7 @@ import {
   isLoadEarlierLabel,
   isRenderable,
   conversationScope,
+  findTurnRow,
   isVisuallyHidden,
   isTurnRailLabel,  isVisibleInScroller,
   jumpToTurn,
@@ -642,6 +643,50 @@ test("locateTurn：多个会话面板同时挂载 ⇒ 只用当前会话的滚�
   assert.equal(result.ok, true);
   assert.ok(paneB.scrollTop < 5000, "滚的是当前会话的滚动体");
   assert.equal(paneA.scrollTop, 9000, "其它会话面板未被滚动");
+});
+
+test("locateTurn：优先用 data-chat-turn 行定位（尾巴节点在视口外也不影响，B-78）", async () => {
+  const scroller = {
+    scrollHeight: 9600,
+    clientHeight: 600,
+    scrollTop: 9000,
+    getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800 })
+  };
+  // 尾巴节点被挂在视口下方（直接算会钳到 max ⇒ 不动）；行在视口上方（应被对齐）
+  const tail = {
+    getBoundingClientRect: () => ({ top: 900, bottom: 932, height: 32, width: 354 }),
+    getClientRects: () => [{}],
+    setAttribute() {},
+    removeAttribute() {},
+    getAttribute: () => null
+  };
+  const row = {
+    getBoundingClientRect: () => ({ top: 2000 - scroller.scrollTop, bottom: 2200 - scroller.scrollTop, height: 200, width: 700 }),
+    getClientRects: () => [{}],
+    setAttribute() {},
+    removeAttribute() {},
+    getAttribute: () => null
+  };
+  const doc = {
+    head: { appendChild() {} },
+    getElementById: () => null,
+    createElement: () => ({ id: "", textContent: "", setAttribute() {} }),
+    querySelector(selector) {
+      if (selector === "[data-conversation-scroll]") return scroller;
+      if (selector.startsWith("[data-turn-tail")) return tail;
+      if (selector.startsWith("[data-chat-turn")) return row;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector.startsWith("[data-turn-tail")) return [tail];
+      if (selector.startsWith("[data-chat-turn")) return [row];
+      return [];
+    }
+  };
+  scroller.ownerDocument = doc;
+  const result = await locateTurn(13, { document: doc, sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, true);
+  assert.ok(scroller.scrollTop < 9000, "按行对齐后向上滚动了");
 });
 
 test("findLiveChatScroller：停在底部（scrollTop=max）的容器仍算活容器（B-75）", () => {

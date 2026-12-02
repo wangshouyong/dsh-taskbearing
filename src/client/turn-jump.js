@@ -321,6 +321,24 @@ export function wakeTurnRail(scroller, doc = scroller?.ownerDocument) {
   }
 }
 
+/**
+ * 优先用宿主自己的「轮次行」定位（B-78 / v1.51）。
+ * 宿主 ChatViewport.scrollToTurn 用的是 `[data-chat-turn]` 行对齐（anchor → align(row, 24)）；
+ * `[data-turn-tail]` 只是轮次尾巴（可能被宿主挂在别的容器里、或在视口外），拿它算偏移可能
+ * 直接钳到 max 导致「写了 scrollTop 但纹丝不动」。所以先找可见的 `[data-chat-turn="<N>"]`。
+ * @param {any} scope @param {number} turn
+ * @returns {any|null}
+ */
+export function findTurnRow(scope, turn) {
+  const selector = `[data-chat-turn="${Number(turn)}"]`;
+  const rows = Array.from(scope?.querySelectorAll?.(selector) ?? []);
+  for (const row of rows) {
+    if (isVisuallyHidden(row) || !isRenderable(row)) continue;
+    return row;
+  }
+  return null;
+}
+
 /** 诊断用的容器名（class 第一段 / tagName），失败文案里带上给真机定位。 */
 function scrollerName(el) {
   if (!el) return "无";
@@ -435,6 +453,10 @@ export async function locateTurn(turn, options = {}) {
         break;
       }
     }
+    // 宿主自己的定位基准是 `[data-chat-turn]` 行（见 ChatViewport.scrollToTurn）；优先用它，
+    // 避免尾巴节点在视口外/特殊容器里导致偏移被钳到 max（B-78）
+    const row = findTurnRow(scope, turn);
+    if (row) target = row;
     const anyTurn = nodes[0] ?? null;
     // 目标在 DOM 里但还没真正渲染（宿主延迟渲染：历史加载中/折叠时 rect 为 0 或藏在 hidden 容器里）。
     // 这时「滚到它」必然失败；正确做法是像「未渲染」一样去触发宿主加载，而不是报锚定拦截。

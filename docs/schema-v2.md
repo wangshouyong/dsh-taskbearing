@@ -934,6 +934,7 @@ $DSH_HOME/storages/compass/<工作区名>-<hash>/
 - **活性探测必须双向（v1.48 / B-75）**：判断容器可滚时，`scrollTop+1` 被钳回（停在底部 `top===max`）必须再试 `top-1`；任一方向读回变化即判活并还原原值，不得只用 `+1`，否则「正停在底部的好容器」会被误判为不可滚并报 `no-scroller`。
 - **滚不动改走宿主导航（v1.49 / B-76）**：`scrollTop` 前后相等（stuck）时不得重复硬滚；先 `wakeTurnRail`（派发 `pointermove`）唤醒轮次导航，缺失时循环「加载更早」≤6 次重找；点击导航后只 `verifyVisible` 验收不重滚；仍不可用 ⇒ `reason="turn-nav-missing"`，文案「宿主的轮次导航没出现…请先向上滚一点」，不得归因为锚定拦截。
 - **只在当前会话根内操作（v1.50 / B-77）**：宿主每个会话面板都有独立的 `[data-conversation-session="<id>"]` 与其内的 `[data-conversation-scroll]`；目标节点与滚动体都必须取自当前会话那棵作用域，`clientHeight === 0` 的面板视为不可用；多面板同时挂载时不得对其它会话面板滚动或高亮。
+- **定位目标用 `[data-chat-turn]` 行（v1.51 / B-78）**：优先用会话作用域内「非隐形且已渲染」的 `[data-chat-turn="<N>"]` 行做定位目标（与宿主 `ChatViewport.scrollToTurn` 同口径）；没有行时才退回 `[data-turn-tail]` 尾巴节点——尾巴可能挂在视口外，按它算偏移会钳到 max，表现为「写了 scrollTop 但不动」。
 - `turn` 只落数字、不落来源；不参与校验。
 
 ### 6.5 证据要求
