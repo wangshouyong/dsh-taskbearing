@@ -20,6 +20,10 @@ export const CHAT_SCROLL_SELECTOR = "[data-conversation-scroll]";
 const LOAD_EARLIER_LABELS = ["加载更早", "Load earlier", "加载更早的消息", "Load earlier turns"];
 const VISIBLE_TOLERANCE_PX = 6;
 const SCROLL_SETTLE_MS = 260;
+/** 宿主分页/锚定会在我们滚动后再把位置顶回去：滚动后要做「稳定复检」，被顶回去就重滚。 */
+const ANCHOR_RETRIES = 3;
+const ANCHOR_STABLE_MS = 180;
+const ANCHOR_TOLERANCE_PX = 4;
 
 export function turnSelector(turn) {
   return `[${TURN_ATTR}="${Number(turn)}"]`;
@@ -156,6 +160,35 @@ export function highlight(el, doc = el?.ownerDocument, ms = 3000) {
 }
 
 /**
+ * 滚到目标并做「稳定复检」（B-68 / v1.41）：宿主加载更早 / 锚定保持会在我们设置 scrollTop 之后
+ * 再把位置顶回去（表现为「点了没动」，隔一会儿再点又好了）。所以每次滚动后：
+ * 1) 等 SCROLL_SETTLE_MS 看目标是否进视口；2) 再等 ANCHOR_STABLE_MS 看 scrollTop 是否被改回；
+ * 被改回就重滚（最多 ANCHOR_RETRIES 次），不把「被顶回去」当成功。
+ * @param {any} doc @param {any} target @param {any} scroller @param {(ms:number)=>Promise<void>} sleep
+ * @returns {Promise<{ok: boolean, moved: boolean}>} moved=false 表示目标本来就在视野内、没产生位移
+ */
+async function scrollAndCheck(doc, target, scroller, sleep) {
+  let moved = false;
+  for (let attempt = 0; attempt < ANCHOR_RETRIES; attempt += 1) {
+    const active = scroller ?? findChatScroller(doc);
+    const before = Number(active?.scrollTop ?? 0);
+    scrollIntoScroller(doc, target, { scroller: active });
+    await sleep(SCROLL_SETTLE_MS);
+    const now = scroller ?? findChatScroller(doc);
+    if (Math.abs(Number(now?.scrollTop ?? 0) - before) >= 1) moved = true;
+    if (!now || isVisibleInScroller(target, now)) {
+      const topBefore = Number(now?.scrollTop ?? 0);
+      await sleep(ANCHOR_STABLE_MS);
+      const topAfter = Number(now?.scrollTop ?? 0);
+      if (Math.abs(topAfter - topBefore) <= ANCHOR_TOLERANCE_PX) return { ok: true, moved };
+      // 被宿主锚定/分页重排顶回去了：再滚一次（而不是当作已定位）
+      continue;
+    }
+  }
+  return { ok: false, moved };
+}
+
+/**
  * 定位并高亮轮次；返回真实结果（滚动失败不谎报成功）。
  * @param {number} turn
  * @param {{document?: any, sleep?: (ms:number)=>Promise<void>, now?: ()=>number, timeoutMs?: number,
@@ -173,25 +206,23 @@ export async function locateTurn(turn, options = {}) {
   while (now() <= deadline) {
     const target = doc.querySelector?.(turnSelector(turn));
     if (target) {
-      const scroller = findChatScroller(doc);
-      // 1) 直接设置 scrollTop（scrollIntoView 在 DSH 聊天容器里会被吞掉）
-      const moved = scrollIntoScroller(doc, target, { scroller });
+      const first = await scrollAndCheck(doc, target, findChatScroller(doc), sleep);
       highlight(target, doc, options.highlightMs ?? 3000);
-      await sleep(SCROLL_SETTLE_MS);
-      const visible = scroller ? isVisibleInScroller(target, scroller) : true;
-      if (!scroller || visible) return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll" };
+      if (first.ok) {
+        return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll", moved: first.moved };
+      }
       // 2) 宿主自己的轮次导航（走 ChatNavigation，处理锚定/加载），再校正到轮次尾巴
       const rail = findTurnRailButton(doc, turn);
       if (rail) {
         rail.click();
         await sleep(Math.max(pageWaitMs, 900));
-        scrollIntoScroller(doc, target, { scroller: findChatScroller(doc) });
+        const second = await scrollAndCheck(doc, target, findChatScroller(doc), sleep);
         highlight(target, doc, options.highlightMs ?? 3000);
-        await sleep(SCROLL_SETTLE_MS);
-        const again = isVisibleInScroller(target, findChatScroller(doc));
-        if (again) return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail" };
+        if (second.ok) {
+          return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: second.moved || first.moved };
+        }
       }
-      return { ok: false, reason: "scroll-failed", pages, turn: Number(turn) };
+      return { ok: false, reason: "scroll-failed", pages, turn: Number(turn), moved: first.moved };
     }
     // 目标未渲染：优先点宿主轮次导轨（它会自动加载历史），再退化到「加载更早」
     const rail = findTurnRailButton(doc, turn);
@@ -301,14 +332,16 @@ export function describeJumpStatus(result, plan) {
   const inParent = meta?.origin === "subagent" && typeof meta?.target_session === "string" && meta.target_session;
   if (result?.ok) {
     const corrected = meta?.source === "by-at" && requested !== null && requested !== target;
+    // B-68：目标本来就在视野内时不会产生位移，明说一句，避免「点了没动？」的误解
+    const inView = result?.moved === false ? "；该轮已在视野内" : "";
     if (inParent) {
       return corrected
-        ? `子代理会话不可直接打开；已按时间在父会话定位第 ${target} 轮（戳记第 ${requested} 轮，高亮约 3 秒）`
-        : `子代理会话不可直接打开；已在父会话定位第 ${target ?? "?"} 轮（高亮约 3 秒）`;
+        ? `子代理会话不可直接打开；已按时间在父会话定位第 ${target} 轮（戳记第 ${requested} 轮，高亮约 3 秒${inView}）`
+        : `子代理会话不可直接打开；已在父会话定位第 ${target ?? "?"} 轮（高亮约 3 秒${inView}）`;
     }
     return corrected
-      ? `戳记第 ${requested} 轮与日志不符，已按时间还原为第 ${target} 轮（高亮约 3 秒）`
-      : `已定位第 ${target ?? result?.turn ?? "?"} 轮（高亮约 3 秒）`;
+      ? `戳记第 ${requested} 轮与日志不符，已按时间还原为第 ${target} 轮（高亮约 3 秒${inView}）`
+      : `已定位第 ${target ?? result?.turn ?? "?"} 轮（高亮约 3 秒${inView}）`;
   }
   if (result?.reason === "scroll-failed") {
     const where = inParent ? "父会话" : "会话";

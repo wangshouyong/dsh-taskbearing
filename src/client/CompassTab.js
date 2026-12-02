@@ -800,7 +800,7 @@ function NoteEditor({ value, status, onChange }) {
 }
 
 /** 单条追溯指针行（B-43/B-50/B-61/B-67）：可用会话可跳转；带 turn 时定位该轮并高亮；失败明确提示。 */
-function PointerRow({ pointer, index, getSessionLinkState, hostSession, openSession, jumpToTurn, onJumpError, onJumped, cwd }) {
+function PointerRow({ pointer, index, getSessionLinkState, hostSession, openSession, jumpToTurn, onJumpError, onJumped, currentSessionId, cwd }) {
   const row = pointerRow(pointer, index);
   const snapshotState =
     typeof getSessionLinkState === "function" ? getSessionLinkState(row.session) : SESSION_STATES.UNSUPPORTED;
@@ -820,7 +820,8 @@ function PointerRow({ pointer, index, getSessionLinkState, hostSession, openSess
     else setStatus("定位中…");
     let result = null;
     try {
-      result = await jumpToTurn({ sessionId: row.session, turn: row.turn, at: pointer?.at ?? null, cwd });
+      // B-68：把当前会话 id 一起传下去——同会话指针不该再走「打开会话」分支（会重置滚动、表现为点了没动）
+      result = await jumpToTurn({ sessionId: row.session, currentSessionId, turn: row.turn, at: pointer?.at ?? null, cwd });
     } catch (err) {
       setStatus(`跳转失败：${err instanceof Error ? err.message : String(err)}`);
       return;
@@ -890,6 +891,7 @@ function DetailPanel({
   openSession,
   jumpToTurn,
   onJumped,
+  currentSessionId,
   fileAnchors,
   onOpenFile,
   collision,
@@ -1016,6 +1018,7 @@ function DetailPanel({
                   openSession,
                   jumpToTurn,
                   cwd,
+                  currentSessionId,
                   onJumpError: setJumpError,
                   onJumped
                 })
@@ -1834,6 +1837,7 @@ useEffect(() => {
           getSessionLinkState: props.getSessionLinkState,
           openSession: props.openSession,
           jumpToTurn: props.jumpToTurn,
+          currentSessionId: props.sessionId,
           onJumped: (text) => {
             // 先关弹窗再显示提示：跳转已把聊天滚到目标轮次，弹窗不能继续挡着
             setDetailId(null);

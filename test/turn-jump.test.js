@@ -334,6 +334,63 @@ test("describeJumpStatus：子代理会话跳父会话要说明（不说成在�
   assert.match(failed, /已打开父会话/);
 });
 
+test("locateTurn：宿主在滚动后把位置顶回去（锚定/分页重排）⇒ 重滚一次后成功（B-68）", async () => {
+  const { doc, scroller } = makeScroller({ turns: [6] });
+  const target = doc.querySelector(turnSelector(6));
+  let stolen = false;
+  // 第一次 settle 期间模拟宿主锚定：把 scrollTop 顶回 0（真实场景里表现为「点了没动」）
+  const sleep = async () => {
+    if (!stolen) {
+      stolen = true;
+      scroller.scrollTop = 0;
+    }
+  };
+  const result = await locateTurn(6, { document: doc, sleep, now: () => 0 });
+  assert.equal(result.ok, true);
+  assert.equal(result.reason, "located");
+  assert.equal(result.moved, true, "发生过真实位移");
+  assert.equal(isVisibleInScroller(target, scroller), true, "被顶回去后重滚，最终仍在视口内");
+});
+
+test("locateTurn：目标本来就在视野内 ⇒ ok 且 moved=false（UI 会明说「该轮已在视野内」）", async () => {
+  const { doc, scroller } = makeScroller({ turns: [2] });
+  scroller.scrollTop = 0;
+  const target = doc.querySelector(turnSelector(2));
+  const result = await locateTurn(2, { document: doc, sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, true);
+  assert.equal(result.moved, true, "第一次仍会把它滚到居中（有位移）");
+  // 再点一次：已在视野内且居中 ⇒ 不再产生位移
+  const again = await locateTurn(2, { document: doc, sleep: async () => {}, now: () => 0 });
+  assert.equal(again.ok, true);
+  assert.equal(again.moved, false);
+  assert.equal(isVisibleInScroller(target, scroller), true);
+});
+
+test("jumpToTurn：同会话指针不再调用 openSession（跨会话才打开会话，B-68）", async () => {
+  const { doc } = makeScroller({ turns: [1] });
+  let opened = 0;
+  const sameSession = await jumpToTurn(
+    { sessionId: "session-same", currentSessionId: "session-same", turn: 1, openSession: () => { opened += 1; return true; } },
+    { document: doc, sleep: async () => {}, now: () => 0 }
+  );
+  assert.equal(sameSession.ok, true);
+  assert.equal(opened, 0, "同会话不打开会话");
+  const crossSession = await jumpToTurn(
+    { sessionId: "session-other", currentSessionId: "session-same", turn: 1, openSession: () => { opened += 1; return true; } },
+    { document: doc, sleep: async () => {}, now: () => 0 }
+  );
+  assert.equal(crossSession.ok, true);
+  assert.equal(opened, 1, "跨会话才打开会话");
+});
+
+test("describeJumpStatus：moved=false 时明说「该轮已在视野内」（B-68）", () => {
+  const text = describeJumpStatus({ ok: true, turn: 12, moved: false }, { targetTurn: 12, reason: null, meta: null });
+  assert.match(text, /已定位第 12 轮/);
+  assert.match(text, /该轮已在视野内/);
+  const moved = describeJumpStatus({ ok: true, turn: 12, moved: true }, { targetTurn: 12, reason: null, meta: null });
+  assert.doesNotMatch(moved, /该轮已在视野内/);
+});
+
 
 
 
