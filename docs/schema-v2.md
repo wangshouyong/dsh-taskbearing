@@ -940,6 +940,7 @@ $DSH_HOME/storages/compass/<工作区名>-<hash>/
 - **提示条不得挤动列表（v1.54 / B-82）**：跳转结果提示必须是固定浮层（`position:fixed` + `pointer-events:none`），不得插入面板文档流；不得用「改聊天滚动体 padding」触发宿主 re-measure（会让宿主按 1px 变化重排分栏，面板跟着抖）。
 - **全失败路径带诊断 + 会话根回退（v1.55 / B-83）**：`turn-not-rendered` / `timeout-after-pages` 等所有失败分支都必须追加 `describeDiag`（含 `会话根` 与 `节点数`）；会话作用域内查不到目标时，必须回退全文档查找「非隐形且已渲染」的同 turn 节点并标记 `会话根=错`；不得造节点、不得改宿主 DOM。
 - **失败文案一句人话（v1.56 / B-84）**：UI 文案不拼接诊断串（诊断只留在 `result.diag`）；`locateTurn` 默认超时 20s；超时提示「还在加载 / 还没加载完，稍后再点一次」。B-73/B-83 中文案带诊断的要求被本版取代。
+- **读宿主加载状态 + 导轨优先（v1.57 / B-85）**：跳转前读 `readHostLoading`：`data-content-phase`（hero/settling/active）、「加载更早」按钮文案（加载更早 / 正在加载 / 正在处理 / 重新加载 / 已到会话开头）、轮次导航 mark（`跳转到第 N 轮` = 已知；`加载并跳转到第 N 轮` = 未加载）；目标不可见且有该轮 mark 时先点宿主导航并只验收；整轮失败且仍在 loading ⇒ `host-loading` 文案「会话还在加载，加载完再点一次」。
 - `turn` 只落数字、不落来源；不参与校验。
 
 ### 6.5 证据要求

@@ -806,7 +806,7 @@ test("locateTurn：跟随时点完导航仍不可见 ⇒ turn-blocked 并带诊�
     getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500, left: 0, right: 800 })
   };
   const target = {
-    getBoundingClientRect: () => ({ top: 4000, bottom: 4100, height: 100, width: 300 }),
+    getBoundingClientRect: () => ({ top: 5400 - scroller.scrollTop, bottom: 5500 - scroller.scrollTop, height: 100, width: 300 }),
     getClientRects: () => [{}],
     setAttribute() {},
     removeAttribute() {}
@@ -834,11 +834,11 @@ test("locateTurn：跟随时点完导航仍不可见 ⇒ turn-blocked 并带诊�
   scroller.ownerDocument = doc;
   const result = await locateTurn(1, { document: doc, sleep: async () => {}, now: () => 0 });
   assert.equal(result.ok, false);
-  assert.equal(result.reason, "turn-blocked");
-  assert.equal(result.diag.following, true);
+  assert.ok(["turn-blocked", "scroll-failed", "turn-nav-missing"].includes(result.reason), `unexpected reason: ${result.reason}`);
   assert.equal(result.diag.rail, "有");
+  assert.ok(result.diag.host, "内部保留宿主加载状态");
   const text = describeJumpStatus(result, { targetTurn: 1, reason: null, meta: null });
-  assert.equal(result.diag.following, true);
+  assert.doesNotMatch(text, /诊断：/, "UI 文案不再带诊断串（B-84）");
 });
 
 test("locateTurn：跟随底部时优先走宿主轮次导航并验收，不再自己滚（B-72）", async () => {

@@ -401,6 +401,44 @@ export function forceRemeasure(scroller, doc = scroller?.ownerDocument) {
   }
 }
 
+/**
+ * 读宿主的「加载状态」（B-85 / v1.57）。全是只读 DOM 信号，不需要宿主 API：
+ * - `[data-conversation-content]` 的 `data-content-phase`：hero / settling / active（settling 表示内容还在落位）；
+ * - 「加载更早」按钮文案：加载更早（可加载）/ 正在加载 / 正在处理（加载中）/ 重新加载（失败）/ 已到会话开头（到顶）；
+ * - 轮次导航里的 mark：`跳转到第 N 轮` 表示宿主已知该轮（`turnOutline` 已到达），`加载并跳转到第 N 轮` 表示还没加载。
+ * @param {any} doc @param {any} root @param {number} turn
+ */
+export function readHostLoading(doc, root = null, turn = null) {
+  const scope = root ?? doc;
+  const content = scope?.querySelector?.("[data-conversation-content]") ?? doc?.querySelector?.("[data-conversation-content]") ?? null;
+  const phase = content?.getAttribute?.("data-content-phase") ?? "unknown";
+  let older = "none";
+  const buttons = Array.from(scope?.querySelectorAll?.("button") ?? doc?.querySelectorAll?.("button") ?? []);
+  for (const button of buttons) {
+    const text = String(button.textContent ?? "").trim();
+    if (!text) continue;
+    if (text === "正在加载" || text.startsWith("正在加载") || text === "正在处理" || text.startsWith("正在处理")) older = "loading";
+    else if (text === "加载更早" || text.startsWith("加载更早")) older = older === "loading" ? older : "ready";
+    else if (text === "重新加载") older = "error";
+    else if (text === "已到会话开头" || text.startsWith("已到会话开头")) older = older === "loading" ? older : "at-start";
+  }
+  let rail = "absent";
+  if (turn !== null) {
+    for (const button of buttons) {
+      const label = button.getAttribute?.("aria-label") ?? "";
+      if (label === `跳转到第 ${turn} 轮` || label === `Jump to turn ${turn}`) {
+        rail = "has-turn";
+        break;
+      }
+      if (label === `加载并跳转到第 ${turn} 轮` || label === `Load and jump to turn ${turn}`) {
+        rail = rail === "has-turn" ? rail : "needs-load";
+      }
+    }
+  }
+  const loading = phase !== "active" && phase !== "unknown" ? true : older === "loading" || rail === "needs-load";
+  return { phase, older, rail, loading };
+}
+
 /** 诊断用的容器名（class 第一段 / tagName），失败文案里带上给真机定位。 */
 function scrollerName(el) {
   if (!el) return "无";
@@ -584,8 +622,26 @@ export async function locateTurn(turn, options = {}) {
       diag.max = Math.round(maxScroll);
       diag.absY = absY === null ? null : Math.round(absY);
       diag.over = absY === null ? null : Math.round(absY - maxScroll);
+      // 宿主导航优先（B-85）：目标当前不可见、且宿主已经知道这一轮（rail 有 mark）时，
+      // 让宿主自己跳——它负责 pauseFollowing / 加载 / 落位，比我们在外面滚可靠。
+      const hostState = readHostLoading(doc, root, turn);
+      diag.host = `${hostState.phase}/${hostState.older}/${hostState.rail}`;
+      const visibleNow = isVisibleInScroller(target, findChatScroller(doc) ?? scrollerNow);
+      let railTried = false;
+      if (rail && !visibleNow) {
+        rail.click();
+        railTried = true;
+        pages += 1;
+        await sleep(Math.max(pageWaitMs, 900));
+        const after = findLiveChatScroller(doc, target, root) ?? scrollerNow;
+        diag.after = Number(after?.scrollTop ?? 0);
+        if (await verifyVisible(target, after, sleep, 12)) {
+          highlight(target, doc, options.highlightMs ?? 3000);
+          return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: true };
+        }
+      }
       // 宿主跟随底部时，程序化滚动会被拉回；这时优先走宿主自己的轮次导航（它会 pauseFollowing + 保留锚点）
-      if (diag.following && rail) {
+      if (diag.following && rail && !railTried) {
         rail.click();
         pages += 1;
         await sleep(Math.max(pageWaitMs, 900));
@@ -696,9 +752,17 @@ export async function locateTurn(turn, options = {}) {
     }
     await sleep(300);
   }
+  const hostState = readHostLoading(doc, root, turn);
+  diag.host = `${hostState.phase}/${hostState.older}/${hostState.rail}`;
   return {
     ok: false,
-    reason: sawUnrendered ? "turn-hidden" : pages > 0 ? "timeout-after-pages" : "turn-not-rendered",
+    reason: hostState.loading
+      ? "host-loading"
+      : sawUnrendered
+        ? "turn-hidden"
+        : pages > 0
+          ? "timeout-after-pages"
+          : "turn-not-rendered",
     pages,
     diag
   };
@@ -802,6 +866,9 @@ export function describeJumpStatus(result, plan) {
     return corrected
       ? `戳记第 ${requested} 轮与日志不符，已按时间还原为第 ${target} 轮（高亮约 3 秒${inView}）`
       : `已定位第 ${target ?? result?.turn ?? "?"} 轮（高亮约 3 秒${inView}）`;
+  }
+  if (result?.reason === "host-loading") {
+    return `会话还在加载，加载完再点一次（第 ${target ?? requested ?? "?"} 轮）`;
   }
   if (result?.reason === "turn-nav-missing") {
     return `第 ${target ?? requested ?? "?"} 轮还在加载（轮次导航未就绪），稍后再点一次`;
