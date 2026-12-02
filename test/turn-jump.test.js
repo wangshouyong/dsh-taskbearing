@@ -887,12 +887,12 @@ test("locateTurn：跟随底部时优先走宿主轮次导航并验收，不再�
   assert.equal(scroller.scrollTop, 50, "没有再自己滚（否则会被拉回或滚过目标）");
 });
 
-test("forceRemeasure：临时改 1px padding 再还原（B-80）", async () => {
+test("forceRemeasure：临时改 1px padding 再还原（B-80）", () => {
   const scroller = { style: { paddingBottom: "" } };
-  assert.equal(forceRemeasure(scroller), true);
-  assert.equal(scroller.style.paddingBottom, "1px");
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  assert.equal(scroller.style.paddingBottom, "");
+  const doc = { defaultView: { requestAnimationFrame: (fn) => { fn(); return 1; } } };
+  assert.equal(forceRemeasure(scroller, doc), true);
+  assert.equal(scroller.style.paddingBottom, "", "rAF 同步执行时立刻还原");
+  assert.equal(forceRemeasure({}, doc), false, "没有 style 时降级返回 false");
 });
 
 
