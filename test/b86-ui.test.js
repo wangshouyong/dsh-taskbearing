@@ -14,6 +14,12 @@ import {
 } from "../src/client/pointer-view.js";
 
 const at = (hour) => `2026-12-08T${String(hour).padStart(2, "0")}:00:00+08:00`;
+/** 把任意 ISO 时间按**本地钟**格式化：CI 跑在 UTC，断言不能写死 +08 的墙上时间 */
+const localStamp = (iso) => {
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
 const state = (hour, note) => ({ kind: "state", session: "s-1", at: at(hour), note });
 const legacyState = (hour, note) => ({ session: "s-1", at: at(hour), note });
 const user = (hour, note, extra = {}) => ({ kind: "comment", author: "user", session: "s-1", at: at(hour), note, ...extra });
@@ -40,7 +46,7 @@ test("pointerRow：comment 带作者标签，state 不带", () => {
   const userRow = pointerRow(user(10, "q"), 0);
   assert.equal(userRow.isComment, true);
   assert.equal(userRow.authorLabel, "你");
-  assert.equal(userRow.at, "2026-12-08 10:00:00");
+  assert.equal(userRow.at, localStamp(at(10)));
 
   const agentRow = pointerRow(agent(11, "a"), 1);
   assert.equal(agentRow.authorLabel, "AI");
@@ -55,7 +61,7 @@ test("staleDetailHint：讨论比详情新才提示，且只提示不改数据",
   const detailMs = Date.parse(at(10));
   const hint = staleDetailHint({ detailMtime: detailMs, pointers });
   // 详情时间按本地钟展示（与追溯链口径一致），故只断言形状与先后，不写死时区
-  assert.match(hint, /^详情写于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}，讨论更新到 2026-12-08 12:00:00（1 条），结论可能已过期$/);
+  assert.equal(hint, `详情写于 ${localStamp(at(10))}，讨论更新到 ${localStamp(at(12))}（1 条），结论可能已过期`);
 
   assert.equal(staleDetailHint({ detailMtime: Date.parse(at(13)), pointers }), null, "详情更新则不提示");
   assert.equal(staleDetailHint({ detailMtime: detailMs, pointers: [state(9, "n")] }), null, "没有问答不提示");

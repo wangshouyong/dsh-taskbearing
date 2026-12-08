@@ -5,3 +5,6 @@ dist/
 .env
 .DS_Store
 .e2e-*/
+
+# 本地打包产物（发布走 GitHub Release 资产，不入仓）
+*.tgz
