@@ -26,7 +26,7 @@ import { collectTrashed, pruneTrashed } from "../core/tree.js";
 import { formatHandoff, requirementIdOf } from "./copy-format.js";
 import { describeBundle, summarizeBundle } from "./bundle-view.js";
 import { extractFileAnchors, fileAddressFor } from "./file-anchor.js";
-import { SESSION_STATES, describeSessionLink, isValidSessionId, pointerRow, resolveSessionLinkState, shouldCloseDetailAfterJump } from "./pointer-view.js";
+import { POINTER_FILTERS, SESSION_STATES, changeGroups, describeSessionLink, describeTransition, filterPointers, formatPointerAt, isCommentPointer, isValidSessionId, nodeAwaitingReply, openQuestions, pointerRow, resolveSessionLinkState, shortSessionId, shouldCloseDetailAfterJump, staleDetailHint } from "./pointer-view.js";
 import { describeJumpStatus } from "./turn-jump.js";
 import { normalizePrefs, persistableExpanded, toggleExpanded } from "./ui-state.js";
 import { POLL_INTERVAL_MS, shouldFetchNow, shouldPoll } from "./polling.js";
@@ -800,7 +800,7 @@ function NoteEditor({ value, status, onChange }) {
 }
 
 /** 单条追溯指针行（B-43/B-50/B-61/B-67）：可用会话可跳转；带 turn 时定位该轮并高亮；失败明确提示。 */
-function PointerRow({ pointer, index, getSessionLinkState, hostSession, openSession, jumpToTurn, onJumpError, onJumped, currentSessionId, cwd }) {
+function PointerRow({ pointer, index, getSessionLinkState, hostSession, openSession, jumpToTurn, onJumpError, onJumped, currentSessionId, cwd, groupToggle, groupOpen, transition, commentBadge, commentPending }) {
   const row = pointerRow(pointer, index);
   const snapshotState =
     typeof getSessionLinkState === "function" ? getSessionLinkState(row.session) : SESSION_STATES.UNSUPPORTED;
@@ -838,10 +838,25 @@ function PointerRow({ pointer, index, getSessionLinkState, hostSession, openSess
   };
   return h(
     "div",
-    { key: row.key, className: `pointer-row ${degraded ? "degraded" : ""}` },
+    { key: row.key, className: `pointer-row ${degraded ? "degraded" : ""}${groupToggle ? " group-head" : ""}` },
+    groupToggle
+      ? h(
+          "button",
+          {
+            type: "button",
+            className: `change-toggle${groupOpen ? " open" : ""}`,
+            "aria-expanded": Boolean(groupOpen),
+            "aria-label": groupOpen ? "收起这次变更" : "展开这次变更",
+            onClick: groupToggle
+          },
+          groupOpen ? "▾" : "▸"
+        )
+      : null,
     h("span", { className: "pointer-at" }, row.at || "时间未知"),
-    row.turn !== null ? h("span", { className: "pointer-turn" }, `第 ${row.turn} 轮`) : null,
+
+    transition ? h("span", { className: "change-transition" }, transition) : null,
     h("span", { className: "pointer-note", title: row.note }, row.note),
+    commentBadge ? h("span", { className: `comment-badge${commentPending ? " pending" : ""}` }, commentBadge) : null,
     h(
       "span",
       { className: "pointer-session", title: row.session },
@@ -856,7 +871,11 @@ function PointerRow({ pointer, index, getSessionLinkState, hostSession, openSess
             { type: "button", className: "link-btn pointer-jump", onClick: () => void jump() },
             jumpLabel
           )
-        : h("span", { className: "pointer-degraded" }, describeSessionLink(state)),
+        : h(
+            "span",
+            { className: "pointer-degraded" },
+            `${describeSessionLink(state)}${row.turn !== null ? `（第 ${row.turn} 轮）` : ""}`
+          ),
       degraded && state !== SESSION_STATES.FILE
         ? h(
             "button",
@@ -895,12 +914,105 @@ function DetailPanel({
   fileAnchors,
   onOpenFile,
   collision,
-  cwd
+  cwd,
+  detailMtime,
+  onCommented
 }) {
   const badges = badgesFor(node);
   const [jumpError, setJumpError] = useState("");
   const [fileHint, setFileHint] = useState("");
   const pointers = Array.isArray(node.pointers) ? node.pointers : [];
+  // v1.58 /〔B-86f〕：问答筛选 + 追问输入（只追加、不改状态）
+  const [pointerFilter, setPointerFilter] = useState(POINTER_FILTERS.ALL);
+  const [commentDraft, setCommentDraft] = useState("");
+  const [commentBusy, setCommentBusy] = useState(false);
+  const [commentError, setCommentError] = useState("");
+  const filteredPointers = filterPointers(pointers, pointerFilter);
+  const awaitingReply = nodeAwaitingReply(node);
+  const staleHint = staleDetailHint({ detailMtime, pointers });
+  // v1.58 /〔B-86〕：按「变更」折叠；默认只展开最后一组（最新的才是你要看的）
+  const groups = changeGroups(pointers);
+  const [openGroups, setOpenGroups] = useState(null);
+  const defaultOpenGroups = new Set(groups.length ? [groups[groups.length - 1].key] : []);
+  const isGroupOpen = (key) => (openGroups ?? defaultOpenGroups).has(key);
+  const toggleGroup = (key) => {
+    const next = new Set(openGroups ?? defaultOpenGroups);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setOpenGroups(next);
+  };
+  /** 单条问答行（可带跨会话分隔） */
+  const renderCommentRow = (pointer, index, prev) => {
+    const needDivider = prev && prev.session !== pointer.session;
+    const row = h(
+      "div",
+      { key: `${pointer?.at ?? ""}#${index}`, className: `pointer-row comment${pointer?.reply_to ? " reply" : ""}` },
+      h("span", { className: "comment-author" }, pointer?.author === "user" ? "你" : "AI"),
+      h("span", { className: "pointer-at" }, formatPointerAt(pointer?.at)),
+      h("span", { className: "pointer-note" }, pointer?.note ?? "")
+    );
+    if (!needDivider) return row;
+    return h(
+      React.Fragment,
+      { key: `divider-${pointer?.at ?? ""}#${index}` },
+      h("div", { className: "pointer-session-divider" }, `—— 另一会话 · ${shortSessionId(pointer.session)} ——`),
+      row
+    );
+  };
+  const renderStateRow = (pointer, index) =>
+    h(PointerRow, {
+      key: `${pointer?.at ?? ""}#${index}`,
+      pointer,
+      index,
+      getSessionLinkState,
+      hostSession: hostSessions[pointer?.session] ?? undefined,
+      openSession,
+      jumpToTurn,
+      cwd,
+      currentSessionId,
+      onJumpError: setJumpError,
+      onJumped
+    });
+  const renderFlatRow = (pointer, index) =>
+    isCommentPointer(pointer) ? renderCommentRow(pointer, index, filteredPointers[index - 1]) : renderStateRow(pointer, index);
+  const renderChangeGroup = (group, index) => {
+    if (!group.state) {
+      return h(
+        "div",
+        { key: group.key, className: "change-group leading" },
+        h("div", { className: "change-head" }, h("span", { className: "change-title" }, "（无前置变更的讨论）")),
+        h("div", { className: "change-body" }, group.comments.map((p, i) => renderCommentRow(p, i, group.comments[i - 1])))
+      );
+    }
+    const open = isGroupOpen(group.key);
+    return h(
+      "div",
+      { key: group.key, className: "change-group" },
+      h(PointerRow, {
+        key: `group-${group.key}`,
+        pointer: group.state,
+        index,
+        getSessionLinkState,
+        hostSession: hostSessions[group.state?.session] ?? undefined,
+        openSession,
+        jumpToTurn,
+        cwd,
+        currentSessionId,
+        onJumpError: setJumpError,
+        onJumped,
+        groupToggle: () => toggleGroup(group.key),
+        groupOpen: open,
+        transition: describeTransition(group.state),
+        commentBadge: group.comments.length
+          ? `问答 ${group.comments.length}${group.pending ? " · 待回复" : ""}`
+          : null,
+        commentPending: group.pending
+      }),
+      open && group.comments.length
+        ? h("div", { className: "change-body" }, group.comments.map((p, i) => renderCommentRow(p, i, group.comments[i - 1])))
+        : null
+    );
+  };
   const anchors = Array.isArray(fileAnchors) ? fileAnchors : [];
   // v1.25 / B-56：锚点存在性检测（只读 stat，结果不落盘）
   const [anchorKinds, setAnchorKinds] = useState({});
@@ -1002,29 +1114,84 @@ function DetailPanel({
       h(
         "section",
         { className: "detail-section" },
-        h("div", { className: "col-title" }, `追溯链（${pointers.length}）`),
-        pointers.length === 0
-          ? h("div", { className: "pointer-empty" }, "（暂无追溯记录）")
-          : h(
-              "div",
-              { className: "pointer-list" },
-              pointers.map((pointer, index) =>
-                h(PointerRow, {
-                  key: `${pointer?.at ?? ""}#${index}`,
-                  pointer,
-                  index,
-                  getSessionLinkState,
-                  hostSession: hostSessions[pointer?.session] ?? undefined,
-                  openSession,
-                  jumpToTurn,
-                  cwd,
-                  currentSessionId,
-                  onJumpError: setJumpError,
-                  onJumped
-                })
+        h(
+          "div",
+          { className: "col-title" },
+          `追溯链（${pointers.length}）`,
+          h(
+            "div",
+            { className: "pointer-filter", role: "group", "aria-label": "追溯链筛选" },
+            [
+              { key: POINTER_FILTERS.ALL, label: "全部", count: pointers.length },
+              { key: POINTER_FILTERS.STATE, label: "变更", count: filterPointers(pointers, POINTER_FILTERS.STATE).length },
+              { key: POINTER_FILTERS.COMMENT, label: "问答", count: filterPointers(pointers, POINTER_FILTERS.COMMENT).length }
+            ].map((tab) =>
+              h(
+                "button",
+                {
+                  key: tab.key,
+                  type: "button",
+                  className: `pointer-filter-tab${pointerFilter === tab.key ? " on" : ""}`,
+                  "aria-pressed": pointerFilter === tab.key,
+                  onClick: () => setPointerFilter(tab.key)
+                },
+                `${tab.label} ${tab.count}`
               )
-            ),
-        jumpError ? h("div", { className: "pointer-error" }, jumpError) : null
+            )
+          )
+        ),
+        staleHint ? h("div", { className: "detail-stale" }, staleHint) : null,
+        filteredPointers.length === 0
+          ? h(
+              "div",
+              { className: "pointer-empty" },
+              pointers.length === 0 ? "（暂无追溯记录）" : "（该筛选下没有记录）"
+            )
+          : pointerFilter === POINTER_FILTERS.ALL
+            ? h("div", { className: "pointer-list grouped" }, groups.map(renderChangeGroup))
+            : h("div", { className: "pointer-list" }, filteredPointers.map(renderFlatRow)),
+        jumpError ? h("div", { className: "pointer-error" }, jumpError) : null,
+        h(
+          "div",
+          { className: "comment-compose" },
+          h("textarea", {
+            className: "comment-input",
+            rows: 2,
+            value: commentDraft,
+            "aria-label": "就这条任务追问",
+            placeholder: awaitingReply ? "AI 还在等你的回复…（只追加，不改状态）" : "就这条任务追问（只追加，不改状态）",
+            onChange: (event) => setCommentDraft(event.target.value)
+          }),
+          h(
+            "div",
+            { className: "comment-actions" },
+            commentError ? h("span", { className: "comment-error" }, commentError) : null,
+            h(
+              "button",
+              {
+                type: "button",
+                className: "btn primary",
+                disabled: commentBusy || !commentDraft.trim(),
+                onClick: async () => {
+                  const text = commentDraft.trim();
+                  if (!text) return;
+                  setCommentBusy(true);
+                  setCommentError("");
+                  try {
+                    await CompassApi.saveComment(cwd, node.id, text, { session: currentSessionId });
+                    setCommentDraft("");
+                    onCommented?.();
+                  } catch (err) {
+                    setCommentError(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setCommentBusy(false);
+                  }
+                }
+              },
+              commentBusy ? "发送中…" : "追问"
+            )
+          )
+        )
       ),
       anchors.length > 0
         ? h(
@@ -1607,7 +1774,8 @@ useEffect(() => {
       [...(detail?.pathTitles ?? [node.human_line])],
       reqId ? { id: reqId, surface } : null,
       detail?.detail ?? "",
-      noteState.text
+      noteState.text,
+      nodeAwaitingReply(node) ? openQuestions(node.pointers) : []
     );
     try {
       await navigator.clipboard.writeText(text);
@@ -1846,7 +2014,12 @@ useEffect(() => {
           fileAnchors,
           onOpenFile: openFileAnchor,
           collision: detailCollision,
-          cwd
+          cwd,
+          detailMtime: detail?.detailMtime,
+          onCommented: () => {
+            if (cwd) void loadTree(cwd);
+            if (detailId) void openDetail(detailId);
+          }
         })
       : null,
   );

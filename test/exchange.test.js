@@ -259,3 +259,33 @@ test("Store.forWorkspace 的锁参数不影响导入（导入整段持锁）", a
     await target.cleanup();
   }
 });
+
+test("导入聚合（B-89）：一个 bundle 多处问题 ⇒ 一条错误列全，不逐轮报", async () => {
+  const env = await makeEnv();
+  try {
+    await seedBoard(env);
+    const bundle = await buildBundle(env.store, { now: FIXED_NOW });
+    const broken = JSON.parse(JSON.stringify(bundle));
+    broken.details = {
+      "R-001-T-1": { md: 123, note: "" }, // md 不是字符串
+      "R-999-T-9": { md: "x", note: "" }, // id 不在树里
+      "R-001-T-2": { md: "y", note: "z" }
+    };
+    broken.baseline = { raw: "" }; // 需求集合与基线不一致
+    try {
+      validateBundle(broken);
+      assert.fail("应当拒绝");
+    } catch (err) {
+      assert.match(err.message, /另有 \d+ 项问题/, "多问题时必须一次列全");
+      assert.match(err.message, /下一步：/, "聚合错误也要给下一步");
+      const violations = err.details?.violations ?? [];
+      assert.ok(violations.length >= 3, `期望 >=3 条 violations，实际 ${violations.length}`);
+      const messages = violations.map((v) => v.message).join("\n");
+      assert.match(messages, /md\/note 必须是字符串/);
+      assert.match(messages, /不在任务树中/);
+      assert.match(messages, /需求集合/);
+    }
+  } finally {
+    await env.cleanup();
+  }
+});

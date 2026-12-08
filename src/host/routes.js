@@ -14,7 +14,7 @@ import { assertId } from "../core/ids.js";
 import { resolveWorkspacePath } from "../core/paths.js";
 import { Store } from "../core/store.js";
 import { findRequirement, parseBaseline } from "../core/baseline.js";
-import { collectTrashed, pruneTrashed } from "../core/tree.js";
+import { collectTrashed, findNode, isAwaitingReply, isTrashed, pruneTrashed } from "../core/tree.js";
 import {
   buildTrashBackup,
   cleanupTrashBackups,
@@ -285,6 +285,41 @@ export function registerCompassRoutes(webServer, deps) {
   }
 
   // ---------------------------------------------------------------- 回收站（v1.33）
+
+  /**
+   * POST /api/compass/comment（v1.58 / B-86）：用户在详情里追问。
+   * 只追加 `kind="comment"`（`author="user"`）的追溯链事件；不改执行态/裁决态/详情/备注。
+   * 安全边界：只写 tree 的 pointers，不写 details；id 走 assertId；正文非空且 ≤2000 字。
+   */
+  async function handleComment(body) {
+    const store = storeFor(body?.cwd);
+    const id = String(body?.id ?? "").trim();
+    assertId(id);
+    const text = typeof body?.text === "string" ? body.text.replace(/\r\n/g, "\n").trim() : "";
+    if (!text) {
+      fail(CODES.COMMENT_TEXT_REQUIRED, "追问正文为空。下一步：在输入框写一句问题再提交");
+    }
+    if (text.length > 2000) {
+      fail(CODES.COMMENT_TOO_LONG, `正文 ${text.length} 字，超过 2000 字上限`, { length: text.length, limit: 2000 });
+    }
+    const session = typeof body?.session === "string" && body.session.trim() ? body.session.trim() : "ui";
+    const replyTo = typeof body?.reply_to === "string" && body.reply_to.trim() ? body.reply_to.trim() : null;
+    return store.run(async () => {
+      const tree = await store.readTree();
+      const node = findNode(tree, id);
+      if (!node) fail(CODES.TASK_NOT_FOUND, `节点不存在：${id}（先 compass_read(scope=tree) 核对真实 id）`, { missing: [id] });
+      if (node.kind === "project") fail(CODES.INVALID_ARG, "project 根节点不能挂讨论（请选需求或任务）");
+      if (isTrashed(node)) {
+        fail(CODES.COMMENT_TARGET_TRASHED, `节点 ${id} 在回收站里，不能讨论；请在「回收站」还原后再操作`, { id });
+      }
+      /** @type {any} */
+      const entry = { kind: "comment", author: "user", session, at: new Date().toISOString(), note: text };
+      if (replyTo) entry.reply_to = replyTo;
+      node.pointers.push(entry);
+      await store.writeTree(tree);
+      return { ok: true, id, pointer: entry, awaiting: isAwaitingReply(node) };
+    });
+  }
 
   /**
    * POST /api/compass/discard（v1.33）：丢弃到回收站（打独立删除标记，连带整棵子树隐藏）。
@@ -670,6 +705,7 @@ export function registerCompassRoutes(webServer, deps) {
       }
       if (method === "POST" && sub === "/import") return send(res, 200, await handleImport(await readBody(req)));
       if (method === "POST" && sub === "/note") return send(res, 200, await handleNote(await readBody(req)));
+      if (method === "POST" && sub === "/comment") return send(res, 200, await handleComment(await readBody(req)));
       if (method === "POST" && sub === "/discard") return send(res, 200, await handleDiscard(await readBody(req)));
       if (method === "POST" && sub === "/restore") return send(res, 200, await handleRestore(await readBody(req)));
       if (method === "POST" && sub === "/purge") return send(res, 200, await handlePurge(await readBody(req)));

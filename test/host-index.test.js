@@ -59,10 +59,11 @@ function parseResult(result) {
   return JSON.parse(result.text);
 }
 
-test("apply：注册十一个工具并订阅 session/event", async (t) => {
+test("apply：注册十二个工具并订阅 session/event", async (t) => {
   const host = await makeHost(t);
   assert.deepEqual([...host.registered.keys()].sort(), [
     "compass_change",
+    "compass_comment",
     "compass_import",
     "compass_init",
     "compass_merge",
@@ -227,7 +228,7 @@ test("compassFromExec：缺 cwd 时报 E_INVALID_ARG；同一工作区共享 Sto
 test("createToolDefinitions：可独立构造（不经过 apply）", async (t) => {
   const host = await makeHost(t);
   const defs = createToolDefinitions({ turns: new TurnTracker(), stores: new Map(), rulesPath: path.join(host.home, "AGENTS.md") });
-  assert.equal(Object.keys(defs).length, 11);
+  assert.equal(Object.keys(defs).length, 12);
   const result = parseResult(await defs.compass_init.execute({}, host.exec));
   assert.equal(result.created, true);
 });

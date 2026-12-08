@@ -116,16 +116,18 @@ function stripLabelPrefix(token) {
 /**
  * 判断候选串是否像文件路径；返回规范化后的锚点或 null。
  * @param {string} raw
+ * @param {{allowSpaces?: boolean}} [options] 允许空格（仅当调用方已能证明它是路径，如反引号整段/已存在校验）
  */
-function toAnchor(raw) {
+function toAnchor(raw, options = {}) {
   let token = String(raw ?? "").trim();
   if (!token) return null;
-  token = token.replace(/^`+|`+$/g, "").replace(/^["'(<[]+|["')>\]]+$/g, "");
+  token = token.replace(/^`+|`+$/g, "").replace(/^["'(<[]+|["')>\]]+$/g, "").replace(/[，。；、）】」》]+$/g, "");
   token = stripLabelPrefix(token);
   if (!token || token.length > MAX_PATH_LENGTH) return null;
   if (/:\/\//.test(token)) return null;
   if (/^(?:https?|ftp|file):\/\//i.test(token)) return null;
-  if (/[\s<>|*?"]/.test(token)) return null;
+  // allowSpaces（v1.59）：路径中间允许空格；换行/尖括号/管道/通配符仍然拒绝
+  if (options.allowSpaces ? /[\n\r<>|*?"]/.test(token) : /[\s<>|*?"]/.test(token)) return null;
   const { path, line } = splitLineSuffix(token);
   const normalized = path.replace(/\\/g, "/");
   if (!normalized) return null;
@@ -138,17 +140,30 @@ function toAnchor(raw) {
   return { path: normalized, line: Number.isInteger(line) && line > 0 ? line : null };
 }
 
+/** 由扩展名白名单拼出的正则片段（用于「含空格的绝对路径」扫描）。 */
+const EXT_ALT = [...FILE_EXTENSIONS].join("|");
+/**
+ * 含空格的绝对路径（B-88）：只在调用方提供「存在性判定」时启用，
+ * 且候选必须真的存在于磁盘上才收——否则会把「D:\docs 里的 v1.58.md」这种散文并成路径。
+ */
+const SPACED_ABS_RE = new RegExp(
+  `(?:[A-Za-z]:[\\\\/]|\\\\\\\\).*?[\\\\/][^\\n\\r\`"'<>|*?]*?\\.(?:${EXT_ALT})(?=$|[\\s，。；、）】」》\`])`,
+  "gi"
+);
+
 /** 全文本路径匹配（要求至少一个路径分隔符）。 */
 const TOKEN_RE = /(?:[A-Za-z]:[\\/]|\/|\\\\)?[^\s`"'<>|*?]+[\\/][^\s`"'<>|*?]+(?::\d+(?::\d+)?|#L\d+)?/g;
 
 /**
  * 从详情/备注文本中机械提取文件锚点（去重、限 20）。
  * @param {string} text
- * @param {{limit?: number}} [options]
+ * @param {{limit?: number, isExisting?: (path: string) => boolean}} [options]
+ *   isExisting：仅工具层（有 fs）提供；提供后才启用「含空格的绝对路径」扫描，且候选必须真实存在。
  * @returns {Array<{path: string, line: number|null, raw: string}>}
  */
 export function extractFileAnchors(text, options = {}) {
   const limit = Math.max(1, Math.min(Number.isInteger(options.limit) ? options.limit : DEFAULT_LIMIT, 50));
+  const isExisting = typeof options.isExisting === "function" ? options.isExisting : null;
   const source = String(text ?? "");
   if (!source) return [];
 
@@ -156,22 +171,34 @@ export function extractFileAnchors(text, options = {}) {
   const seen = new Set();
   /** @type {Array<{path: string, line: number|null, raw: string}>} */
   const anchors = [];
+  /** 已被「含空格候选」整体覆盖的路径：后续按空白切出来的碎片要跳过（否则又会被当成不存在的相对路径） */
+  /** @type {string[]} */
+  const covered = [];
 
-  const push = (candidate) => {
-    // 中文标点常与路径紧邻（如「… vite）、D:/x/y.ts」），先按标点切分成候选片段再识别
-    const pieces = String(candidate ?? "")
-      .replace(/[、，。；：！？（）【】「」《》]/g, " ")
-      .split(/\s+/)
-      .filter(Boolean);
+  const push = (candidate, opts = {}) => {
+    // 含空格候选（反引号整段 / 已证明存在的绝对路径）：不按空白切分
+    const pieces = opts.allowSpaces
+      ? [String(candidate ?? "")]
+      : String(candidate ?? "")
+          .replace(/[、，。；：！？（）【】「」《》]/g, " ")
+          .split(/\s+/)
+          .filter(Boolean);
+    let accepted = false;
     for (const piece of pieces) {
-      const anchor = toAnchor(piece);
+      const anchor = toAnchor(piece, { allowSpaces: opts.allowSpaces === true });
       if (!anchor) continue;
+      if (!opts.allowSpaces && covered.some((path) => path === anchor.path || path.endsWith(`/${anchor.path}`))) {
+        continue;
+      }
       const key = `${anchor.path}#${anchor.line ?? ""}`;
       if (seen.has(key)) continue;
       seen.add(key);
       anchors.push({ ...anchor, raw: piece.trim() });
-      if (anchors.length >= limit) return;
+      if (opts.allowSpaces) covered.push(anchor.path);
+      accepted = true;
+      if (anchors.length >= limit) return accepted;
     }
+    return accepted;
   };
 
   // 1) 反引号代码段 / 围栏代码块：优先在其中找路径
@@ -182,11 +209,32 @@ export function extractFileAnchors(text, options = {}) {
     codeSegments.push(match[0].replace(/```/g, " "));
   }
   for (const segment of codeSegments) {
-    for (const token of segment.split(/\s+/)) push(token);
+    for (const line of segment.split(/\r?\n/)) {
+      const whole = line.trim();
+      if (!whole) continue;
+      // 1a) 整行先试（允许空格）：`D:\某个 目录\文件.md`
+      if (push(whole, { allowSpaces: true })) continue;
+      // 1b) 整行不成路径时，再按空白切分兜底（一段里塞了命令/多路径的情况）
+      for (const token of whole.split(/\s+/)) push(token);
+    }
   }
 
-  // 2) 全文扫描带分隔符的路径（非代码段）
   const plain = source.replace(fenceRe, " ");
+
+  // 2) 含空格的绝对路径（B-88）：仅工具层启用，且必须真实存在——否则会把散文并成路径。
+  //    先跑这一步，让后面的空白切分知道哪些碎片已经被整体覆盖。
+  if (isExisting && anchors.length < limit) {
+    SPACED_ABS_RE.lastIndex = 0;
+    while ((match = SPACED_ABS_RE.exec(plain)) !== null) {
+      const candidate = match[0].trim();
+      const probe = toAnchor(candidate, { allowSpaces: true });
+      if (!probe || !isExisting(probe.path)) continue;
+      push(candidate, { allowSpaces: true });
+      if (anchors.length >= limit) break;
+    }
+  }
+
+  // 3) 全文扫描带分隔符的路径（非代码段）
   while ((match = TOKEN_RE.exec(plain)) !== null) {
     push(match[0]);
     if (anchors.length >= limit) break;

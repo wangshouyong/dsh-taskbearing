@@ -13,7 +13,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { emptyBaseline, parseBaseline } from "./baseline.js";
-import { CODES, CompassError, fail } from "./errors.js";
+import { CODES, CompassError, fail, failAggregate } from "./errors.js";
 import { assertId } from "./ids.js";
 import { Store } from "./store.js";
 import { emptyTree, syncRequirementExecStates, validateTree } from "./tree.js";
@@ -99,26 +99,43 @@ export async function buildBundle(store, options = {}) {
  */
 export function validateBundle(bundle, options = {}) {
   const maxBytes = options.maxBytes ?? MAX_BUNDLE_BYTES;
+  // 结构性前置（无法继续）：不是对象 / 格式不对 / schema 不对——这些给单条 + 下一步
   if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) {
-    fail(CODES.INVALID_ARG, "导入包必须是 JSON 对象");
+    fail(
+      CODES.INVALID_ARG,
+      '导入包必须是 JSON 对象。下一步：确认导入的是「导出任务板」生成的文件，而不是空文件或别的内容。'
+    );
   }
   if (bundle.format !== BUNDLE_FORMAT) {
-    fail(CODES.INVALID_ARG, `导入包格式不匹配：期望 ${BUNDLE_FORMAT}，实际 ${String(bundle.format ?? "(空)")}`);
+    fail(
+      CODES.INVALID_ARG,
+      `导入包格式不匹配：期望 ${BUNDLE_FORMAT}，实际 ${String(bundle.format ?? "(空)")}。下一步：在任务板重新「导出」一份再导入。`
+    );
   }
   const schema = Number(bundle.schema);
   if (!Number.isInteger(schema) || schema < 1) {
-    fail(CODES.INVALID_ARG, `导入包 schema 非法：${String(bundle.schema ?? "(空)")}`);
+    fail(CODES.INVALID_ARG, `导入包 schema 非法：${String(bundle.schema ?? "(空)")}。下一步：重新导出后再导入。`);
   }
   if (schema > BUNDLE_SCHEMA) {
-    fail(CODES.SCHEMA_VERSION, `导入包 schema=${schema} 高于当前插件支持的 ${BUNDLE_SCHEMA}，请升级插件`);
+    fail(
+      CODES.SCHEMA_VERSION,
+      `导入包 schema=${schema} 高于当前插件支持的 ${BUNDLE_SCHEMA}。下一步：升级插件后重试。`
+    );
   }
 
+  // 树不合法 ⇒ 其余检查全部依赖它，直接单条报，并说明后续检查已跳过（不制造级联噪音）
   let tree;
   try {
     tree = validateTree(bundle.tree);
   } catch (err) {
-    if (err instanceof CompassError) throw err;
-    fail(CODES.STORE_CORRUPT, `导入包中的任务树不合法：${err instanceof Error ? err.message : String(err)}`);
+    const code = err instanceof CompassError ? err.code : CODES.STORE_CORRUPT;
+    const reason = err instanceof Error ? err.message : String(err);
+    failAggregate(
+      code,
+      `导入包中的任务树不合法：${reason}`,
+      [{ code, message: `导入包中的任务树不合法：${reason}` }],
+      '修正任务树后重新导入；树不合法时其余检查已跳过。本次未写入任何数据。'
+    );
   }
 
   const treeIds = new Set(nodeIdsOf(tree));
@@ -126,23 +143,37 @@ export function validateBundle(bundle, options = {}) {
     (tree.root.children ?? []).filter((node) => node.kind === "requirement").map((node) => node.id)
   );
 
+  // v1.61 /〔B-89〕：以下检查**逐项收集**，最后一次性报全（import 是天然多项输入）
+  /** @type {Array<{code: string, message: string, details?: any}>} */
+  const problems = [];
+  const add = (code, message, details) => problems.push({ code, message, ...(details ? { details } : {}) });
+
   let baselineRaw = "";
+  let model = parseBaseline("");
   if (bundle.baseline !== undefined) {
     if (!bundle.baseline || typeof bundle.baseline !== "object" || typeof bundle.baseline.raw !== "string") {
-      fail(CODES.INVALID_ARG, "导入包 baseline 必须是 {raw: string}");
+      add(CODES.INVALID_ARG, '导入包 baseline 必须是 {raw: string}（缺了基线，需求原话就恢复不了）');
+    } else {
+      baselineRaw = bundle.baseline.raw;
+      try {
+        model = parseBaseline(baselineRaw);
+      } catch (err) {
+        add(CODES.STORE_CORRUPT, `导入包 baseline 解析失败：${err instanceof Error ? err.message : String(err)}`);
+        model = null;
+      }
     }
-    baselineRaw = bundle.baseline.raw;
   }
-  const model = parseBaseline(baselineRaw);
-  const baselineIds = new Set(model.requirements.map((req) => req.id));
-  const missingInTree = [...baselineIds].filter((id) => !requirementIds.has(id));
-  const missingInBaseline = [...requirementIds].filter((id) => !baselineIds.has(id));
-  if (missingInTree.length > 0 || missingInBaseline.length > 0) {
-    fail(
-      CODES.STORE_CORRUPT,
-      "导入包不一致：任务树需求集合与基线需求集合必须完全相同",
-      { missing_in_tree: missingInTree, missing_in_baseline: missingInBaseline }
-    );
+  if (model) {
+    const baselineIds = new Set(model.requirements.map((req) => req.id));
+    const missingInTree = [...baselineIds].filter((id) => !requirementIds.has(id));
+    const missingInBaseline = [...requirementIds].filter((id) => !baselineIds.has(id));
+    if (missingInTree.length > 0 || missingInBaseline.length > 0) {
+      add(
+        CODES.STORE_CORRUPT,
+        `导入包不一致：任务树需求集合与基线需求集合必须完全相同（树里缺 ${missingInTree.join("、") || "无"}；基线里缺 ${missingInBaseline.join("、") || "无"}）`,
+        { missing_in_tree: missingInTree, missing_in_baseline: missingInBaseline }
+      );
+    }
   }
 
   /** @type {Record<string, {md: string, note: string}>} */
@@ -150,27 +181,45 @@ export function validateBundle(bundle, options = {}) {
   let detailBytes = 0;
   const rawDetails = bundle.details ?? {};
   if (typeof rawDetails !== "object" || Array.isArray(rawDetails)) {
-    fail(CODES.INVALID_ARG, "导入包 details 必须是对象");
-  }
-  for (const [id, entry] of Object.entries(rawDetails)) {
-    assertId(id);
-    if (!treeIds.has(id)) {
-      fail(CODES.STORE_CORRUPT, `导入包 details 中的 id 不在任务树中：${id}`);
+    add(CODES.INVALID_ARG, "导入包 details 必须是对象");
+  } else {
+    for (const [id, entry] of Object.entries(rawDetails)) {
+      try {
+        assertId(id);
+      } catch {
+        add(CODES.INVALID_ARG, `导入包 details 的 id 非法：${id}`);
+        continue;
+      }
+      if (!treeIds.has(id)) {
+        add(CODES.STORE_CORRUPT, `导入包 details 中的 id 不在任务树中：${id}`);
+        continue;
+      }
+      const md = entry?.md ?? "";
+      const note = entry?.note ?? "";
+      if (typeof md !== "string" || typeof note !== "string") {
+        add(CODES.INVALID_ARG, `导入包 details.${id} 的 md/note 必须是字符串`);
+        continue;
+      }
+      const bytes = Buffer.byteLength(md, "utf8") + Buffer.byteLength(note, "utf8");
+      if (bytes > MAX_DETAIL_BYTES) {
+        add(CODES.INVALID_ARG, `导入包 details.${id} 超过单文件上限（${MAX_DETAIL_BYTES} 字节，实际 ${bytes}）`);
+        continue;
+      }
+      detailBytes += bytes;
+      details[id] = { md, note };
     }
-    const md = entry?.md ?? "";
-    const note = entry?.note ?? "";
-    if (typeof md !== "string" || typeof note !== "string") {
-      fail(CODES.INVALID_ARG, `导入包 details.${id} 的 md/note 必须是字符串`);
-    }
-    const bytes = Buffer.byteLength(md, "utf8") + Buffer.byteLength(note, "utf8");
-    if (bytes > MAX_DETAIL_BYTES) {
-      fail(CODES.INVALID_ARG, `导入包 details.${id} 超过单文件上限（${MAX_DETAIL_BYTES} 字节）`);
-    }
-    detailBytes += bytes;
-    details[id] = { md, note };
   }
   if (detailBytes > maxBytes) {
-    fail(CODES.INVALID_ARG, `导入包内容超过上限（${maxBytes} 字节）`);
+    add(CODES.INVALID_ARG, `导入包内容超过上限（${maxBytes} 字节，实际 ${detailBytes}）`);
+  }
+
+  if (problems.length > 0) {
+    failAggregate(
+      problems[0].code,
+      problems[0].message,
+      problems,
+      '按上面逐条修正后重新导入（必须显式传 confirm:"IMPORT"）；本次未写入任何数据。'
+    );
   }
 
   const meta = bundle.meta && typeof bundle.meta === "object" ? bundle.meta : {};

@@ -20,8 +20,26 @@ const WILDCARD_RE = /[*?{}[\]]/;
  * @returns {{checked: Array<{path: string, line: number|null, resolved: string|null, exists: boolean, skipped: boolean}>, missing: Array<any>}}
  */
 export function checkDetailPaths(text, workspacePath, options = {}) {
-  const anchors = extractFileAnchors(text, { limit: options.limit ?? DETAIL_PATH_LIMIT });
   const root = workspacePath ? path.resolve(String(workspacePath)) : null;
+  // B-88：把「存在性判定」交给提取器，才允许把「含空格的绝对路径」当成一个候选；
+  // 散文里夹着的路径不会被并进来（候选必须真实存在才收）。
+  const anchors = extractFileAnchors(text, {
+    limit: options.limit ?? DETAIL_PATH_LIMIT,
+    isExisting: (candidate) => {
+      if (!candidate) return false;
+      const probe = isAbsoluteWorkspacePath(candidate)
+        ? path.resolve(candidate)
+        : root
+          ? path.resolve(root, candidate)
+          : null;
+      if (!probe) return false;
+      try {
+        return fs.existsSync(probe);
+      } catch {
+        return false;
+      }
+    }
+  });
   const checked = anchors.map((anchor) => {
     const normalized = anchor.path.replace(/\\/g, "/");
     if (WILDCARD_RE.test(normalized)) {

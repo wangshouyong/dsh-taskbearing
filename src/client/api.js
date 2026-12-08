@@ -89,6 +89,13 @@ export const CompassApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ cwd, id, content, sessionId })
     }),
+  /** 详情里的追问（v1.58 / B-86）：只追加一条 kind=comment（author=user），不改状态。 */
+  saveComment: (cwd, id, text, params) =>
+    fetchJson("/api/compass/comment", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cwd, id, text, session: params?.session, reply_to: params?.replyTo })
+    }),
   /** 文件锚点存在性检测（v1.25 / B-56）：只读批量 stat。 */
   fileExists: (cwd, paths) =>
     fetchJson("/api/compass/file-exists", {

@@ -64,7 +64,13 @@ export const CODES = Object.freeze({
   /** v1.33 回收站：还原/彻底删除的目标不在回收站里（或不可还原） */
   TRASH_NOT_FOUND: "E_TRASH_NOT_FOUND",
   /** v1.33 回收站：禁止彻底删除（需求层 / 被其它节点 merged_into 引用） */
-  PURGE_FORBIDDEN: "E_PURGE_FORBIDDEN"
+  PURGE_FORBIDDEN: "E_PURGE_FORBIDDEN",
+  /** v1.58：compass_comment 正文为空/全空白 */
+  COMMENT_TEXT_REQUIRED: "E_COMMENT_TEXT_REQUIRED",
+  /** v1.58：compass_comment 正文超过 2000 字 */
+  COMMENT_TOO_LONG: "E_COMMENT_TOO_LONG",
+  /** v1.58：compass_comment 目标在回收站里 */
+  COMMENT_TARGET_TRASHED: "E_COMMENT_TARGET_TRASHED"
 });
 
 /**
@@ -75,6 +81,27 @@ export const CODES = Object.freeze({
  */
 export function fail(code, message, details) {
   throw new CompassError(code, message, details);
+}
+
+/**
+ * 聚合多条问题为**一条**错误（v1.61 /〔B-89〕）：主问题在前，其余逐条编号，末尾给下一步。
+ * 与 `compass_update` 的「一次报全」同一口径，供 import / migrate / 回收站批量等天然多项输入使用。
+ * @param {string} code 主错误码
+ * @param {string} message 主问题说明
+ * @param {Array<{code: string, message: string, details?: any}>} problems 全部问题（含主问题；索引从 1 计）
+ * @param {string} nextStep 下一步（一句话，点名工具与参数）
+ * @param {Record<string, any>} [details] 附加结构化细节（会与 violations 合并）
+ * @returns {never}
+ */
+export function failAggregate(code, message, problems, nextStep, details) {
+  const rest = problems.slice(1);
+  const lines = rest.map((problem, index) => `${index + 2}. ${problem.message}`);
+  const text = [
+    message,
+    ...(rest.length > 0 ? [`另有 ${rest.length} 项问题（建议一次改完，避免逐轮报错）：`, ...lines] : []),
+    ...(nextStep ? [`下一步：${nextStep}`] : [])
+  ].join("\n");
+  throw new CompassError(code, text, { ...(details ?? {}), violations: problems });
 }
 
 /** @param {unknown} err */

@@ -9,10 +9,12 @@
 import fsp from "node:fs/promises";
 
 import { boardDuplicateHealth } from "../core/duplicates.js";
-import { pruneTrashed } from "../core/tree.js";
+import { lastStateAt, pendingCommentIds, pruneTrashed } from "../core/tree.js";
 
 const MISSING_DETAIL_LIMIT = 50;
 const STALE_CHAIN_LIMIT = 20;
+/** v1.58 /〔B-86〕：一次最多列出的待回复节点数 */
+const PENDING_COMMENT_LIMIT = 8;
 
 /**
  * 存量自检：祖先链是否陈旧（B-62 链式规则的机械兜底）。
@@ -105,10 +107,17 @@ export async function computeBoardStatus(input) {
   const currentTurn = turns?.current?.(sessionId ?? null) ?? turns?.last?.(sessionId ?? null) ?? null;
   // v1.29 / B-60：板面健康自检（机械查重，只提示不判断）；v1.31 / B-62 增「已执行无详情」
   let health = null;
+  // v1.58 /〔B-86〕：待回复 = 节点 pointers 末条是 author=user 的 comment（派生，不落字段）
+  /** @type {string[]} */
+  let pendingComments = [];
+  /** @type {string|null} 最后一次「变更」（state 事件）的时间；问答不算 */
+  let lastState = null;
   if (mtimeMs > 0) {
     try {
       // v1.33：健康自检只看板上可见节点（回收站里的不报陈旧链/缺详情/重复）
       const tree = pruneTrashed(await store.readTree());
+      pendingComments = pendingCommentIds(tree);
+      lastState = lastStateAt(tree);
       health = {
         ...boardDuplicateHealth(tree),
         missing_detail: await missingDetailHealth(store, tree),
@@ -124,8 +133,11 @@ export async function computeBoardStatus(input) {
     turns_with_activity_since_board_update: activityTurns,
     turns_since_board_update: activity.turns,
     tool_calls_since_board_update: activity.toolCalls,
+    last_state_at: lastState,
+    pending_comment_count: pendingComments.length,
+    pending_comments: pendingComments.slice(0, PENDING_COMMENT_LIMIT),
     suggest: activityTurns > 0 ? "self_check" : "fresh",
     health,
-    note: "只统计本插件实例启动后收到的会话事件；启动前的历史轮次不计入。turns_with_activity_since_board_update 只计有板面活动（非只读工具）的轮次，turns_since_board_update 为全部轮次（仅参考）。仅机械计数，是否该落板由 AI 判断；health 为机械自检（查重 + 已执行缺详情，非语义判断）。"
+    note: "只统计本插件实例启动后收到的会话事件；启动前的历史轮次不计入。turns_with_activity_since_board_update 只计有板面活动（非只读工具）的轮次，turns_since_board_update 为全部轮次（仅参考）。pending_comment 为派生值（末条 user comment），不存标记。仅机械计数，是否该落板由 AI 判断；health 为机械自检（查重 + 已执行缺详情，非语义判断）。"
   };
 }

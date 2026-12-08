@@ -88,7 +88,14 @@ test("shortSessionId / fieldformat：长 id 缩略、ISO 时间格式化、非�
   assert.ok(short.length < SESSION.length);
   assert.match(short, /^session-31d0…/);
   assert.equal(shortSessionId("s-1"), "s-1");
-  assert.equal(formatPointerAt("2026-11-11T12:34:56.789Z"), "2026-11-11 12:34:56");
+  // v1.58：ISO（含 Z）一律按本地钟显示，与详情 mtime 同口径；期望值按本地算，不写死时区
+  const localStamp = (iso) => {
+    const d = new Date(iso);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  assert.equal(formatPointerAt("2026-11-11T12:34:56.789Z"), localStamp("2026-11-11T12:34:56.789Z"));
+  assert.equal(formatPointerAt("2026-11-11T12:34:56+08:00"), localStamp("2026-11-11T12:34:56+08:00"));
   assert.equal(formatPointerAt("not-a-date"), "");
   assert.equal(formatPointerAt(null), "");
 });
@@ -97,7 +104,7 @@ test("pointerRow：轮次只在合法非负整数时显示，note/session 缺失
   const row = pointerRow({ session: SESSION, at: "2026-11-11T12:34:56.789Z", turn: 7, note: "开始" }, 0);
   assert.equal(row.turn, 7);
   assert.equal(row.note, "开始");
-  assert.equal(row.at, "2026-11-11 12:34:56");
+  assert.match(row.at, /^2026-11-11 \d{2}:34:56$/, "按本地钟显示，秒级不变");
   assert.ok(row.key.includes(SESSION));
 
   const weird = pointerRow({ session: SESSION, turn: -1, note: null }, 3);

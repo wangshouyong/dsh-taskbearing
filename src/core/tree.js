@@ -7,11 +7,82 @@ import { CODES, fail } from "./errors.js";
 import { ID_RE, ROOT_ID } from "./ids.js";
 import { EXEC_STATES, TERMINAL_VERDICTS, VERDICT_INPUTS } from "./state.js";
 
-export const TREE_SCHEMA = 1;
+export const TREE_SCHEMA = 2;
+/** v1.58 兼容：v1.57 及更早的树是 schema 1（pointer 无 kind），读取时按 state 补齐。 */
+export const LEGACY_TREE_SCHEMA = 1;
 export const KIND_PROJECT = "project";
 export const KIND_REQUIREMENT = "requirement";
 export const KIND_TASK = "task";
 export const NODE_KINDS = [KIND_PROJECT, KIND_REQUIREMENT, KIND_TASK];
+
+/** v1.58：追溯链事件类型（§6.4）。缺省视为 state。 */
+export const POINTER_KIND_STATE = "state";
+export const POINTER_KIND_COMMENT = "comment";
+export const POINTER_KINDS = Object.freeze([POINTER_KIND_STATE, POINTER_KIND_COMMENT]);
+/** v1.58：comment 的作者。 */
+export const POINTER_AUTHOR_USER = "user";
+export const POINTER_AUTHOR_AGENT = "agent";
+export const POINTER_AUTHORS = Object.freeze([POINTER_AUTHOR_USER, POINTER_AUTHOR_AGENT]);
+
+/**
+ * 该 pointer 是否是问答消息（v1.58）。缺省 kind 视为 state。
+ * @param {any} ptr
+ * @returns {boolean}
+ */
+export function isCommentPointer(ptr) {
+  return ptr?.kind === POINTER_KIND_COMMENT;
+}
+
+/**
+ * 「待回复」派生（§6.4）：节点 pointers 最后一条是 author=user 的 comment。
+ * 不存标记字段，纯读取时现算。
+ * @param {any} node
+ * @returns {boolean}
+ */
+export function isAwaitingReply(node) {
+  const pointers = Array.isArray(node?.pointers) ? node.pointers : [];
+  const last = pointers[pointers.length - 1];
+  return isCommentPointer(last) && last.author === POINTER_AUTHOR_USER;
+}
+
+/**
+ * 最后一次「变更」的时间（v1.58 /〔B-86〕）：state 事件里最大的 at。
+ * 问答（comment）不算——它刷新的是板面文件，不是任务进度。
+ * @param {any} tree
+ * @returns {string|null} ISO 时间串；没有 state 事件返回 null
+ */
+export function lastStateAt(tree) {
+  let best = null;
+  let bestMs = -Infinity;
+  walk(tree?.root, (node, _parent, depth) => {
+    if (depth === 0) return;
+    for (const ptr of node.pointers ?? []) {
+      if ((ptr?.kind ?? POINTER_KIND_STATE) === POINTER_KIND_COMMENT) continue;
+      const ms = Date.parse(ptr?.at ?? "");
+      if (Number.isFinite(ms) && ms > bestMs) {
+        bestMs = ms;
+        best = ptr.at;
+      }
+    }
+  });
+  return best;
+}
+
+/**
+ * 列出待回复的节点 id（不含回收站节点；回收站过滤由调用方用 pruneTrashed 处理）。
+ * @param {any} tree
+ * @returns {string[]}
+ */
+export function pendingCommentIds(tree) {
+  /** @type {string[]} */
+  const ids = [];
+  walk(tree.root, (node, _parent, depth) => {
+    if (depth === 0) return;
+    if (node.kind === KIND_PROJECT) return;
+    if (isAwaitingReply(node)) ids.push(node.id);
+  });
+  return ids;
+}
 
 /**
  * 回收站标记（v1.33）：节点上的独立删除标记，与执行态/裁决态完全解耦。
@@ -208,7 +279,11 @@ function corrupt(message, details) {
  */
 export function validateTree(tree) {
   if (!tree || typeof tree !== "object") corrupt("根对象缺失");
-  if (tree.schema !== TREE_SCHEMA) {
+  if (tree.schema === LEGACY_TREE_SCHEMA) {
+    // v1.58：v1.57 及更早的树是 schema 1（pointer 无 kind）。读取时就地升级为当前版本，
+    // 历史 pointer 逐字保留（kind 缺省按 state），下次写盘自然落 TREE_SCHEMA。
+    tree.schema = TREE_SCHEMA;
+  } else if (tree.schema !== TREE_SCHEMA) {
     if (typeof tree.schema === "number" && tree.schema > TREE_SCHEMA) {
       fail(CODES.SCHEMA_VERSION, `tree.json schema=${tree.schema} 高于当前插件支持的 ${TREE_SCHEMA}，请升级插件`);
     }
@@ -276,6 +351,51 @@ export function validateTree(tree) {
         if (typeof ptr.note !== "string" || !ptr.note.trim()) corrupt(`${where}.pointers[${index}] 缺少 note`);
         if (ptr.turn !== undefined && !(Number.isInteger(ptr.turn) && ptr.turn >= 0)) {
           corrupt(`${where}.pointers[${index}] 的 turn 必须是非负整数或缺失`);
+        }
+        // v1.58 /〔B-86〕追溯链事件分型：kind 缺省视为 state；comment 必填 author；state 不得带 author
+        const kind = ptr.kind ?? POINTER_KIND_STATE;
+        if (!POINTER_KINDS.includes(kind)) corrupt(`${where}.pointers[${index}] 的 kind 非法：${String(ptr.kind)}`);
+        ptr.kind = kind;
+        if (kind === POINTER_KIND_COMMENT) {
+          if (!POINTER_AUTHORS.includes(ptr.author)) {
+            corrupt(`${where}.pointers[${index}] 是 comment，author 必须是 user 或 agent`);
+          }
+          if (ptr.reply_to !== undefined && ptr.reply_to !== null) {
+            if (!isIsoTimestamp(ptr.reply_to)) corrupt(`${where}.pointers[${index}].reply_to 必须是 ISO-8601 时间戳或缺失`);
+            if (Date.parse(ptr.reply_to) > Date.parse(ptr.at)) {
+              corrupt(`${where}.pointers[${index}].reply_to 不能晚于自身 at`);
+            }
+          }
+        } else if (ptr.author !== undefined) {
+          corrupt(`${where}.pointers[${index}] 是 state 事件，不应带 author（问答请用 kind="comment"）`);
+        }
+        if (ptr.reply_to !== undefined && ptr.reply_to !== null && kind !== POINTER_KIND_COMMENT) {
+          corrupt(`${where}.pointers[${index}].reply_to 只能出现在 comment 上`);
+        }
+        // v1.58 /〔B-86〕：state 事件可带变更前后态（from/to）。老数据没有该字段，按「未记前后态」处理。
+        if (kind === POINTER_KIND_COMMENT && (ptr.from !== undefined || ptr.to !== undefined)) {
+          corrupt(`${where}.pointers[${index}] 是 comment，不应带 from/to`);
+        }
+        for (const key of ["from", "to"]) {
+          if (ptr[key] === undefined) continue;
+          const snap = ptr[key];
+          if (snap === null) {
+            if (key === "to") corrupt(`${where}.pointers[${index}].to 不能为 null（创建时 from=null、to 必填）`);
+            continue;
+          }
+          if (!snap || typeof snap !== "object") corrupt(`${where}.pointers[${index}].${key} 必须是对象或 null`);
+          for (const field of Object.keys(snap)) {
+            if (field !== "exec_state" && field !== "verdict_state") {
+              corrupt(`${where}.pointers[${index}].${key} 含未知字段 ${field}`);
+            }
+          }
+          if (!EXEC_STATES.includes(snap.exec_state)) {
+            corrupt(`${where}.pointers[${index}].${key}.exec_state 非法：${String(snap.exec_state)}`);
+          }
+          const verdictSnap = snap.verdict_state ?? null;
+          if (verdictSnap !== null && (!VERDICT_INPUTS.includes(verdictSnap) || verdictSnap === "已确认继续")) {
+            corrupt(`${where}.pointers[${index}].${key}.verdict_state 非法：${String(verdictSnap)}`);
+          }
         }
       }
       seen.set(node.id, depth);

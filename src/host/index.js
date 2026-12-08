@@ -17,6 +17,7 @@ import path from "node:path";
 import { CODES, CompassError } from "../core/errors.js";
 import { Store } from "../core/store.js";
 import { createCompass } from "../core/tools.js";
+import { lastStateAt, pendingCommentIds, pruneTrashed } from "../core/tree.js";
 import { hostSessionInfo, readOriginal, verifyOriginalText } from "./session.js";
 import { TurnTracker, resolveTurn } from "./turn.js";
 import { installRuleBlock } from "./rules.js";
@@ -104,8 +105,27 @@ function storeFor(cache, cwd) {
 async function refreshBoardMtime(deps, cwd) {
   if (!cwd || !(deps.boardMtime instanceof Map)) return;
   const key = workspaceKey(cwd);
-  const mtimeMs = await readBoardMtime(storeFor(deps.stores, key));
+  const store = storeFor(deps.stores, key);
+  const mtimeMs = await readBoardMtime(store);
   deps.boardMtime.set(key, mtimeMs);
+  // v1.58 /〔B-86e〕：待回复列表一并进缓存（provider 必须同步，只能读缓存）。
+  // 板面未初始化 / 读取失败 ⇒ 空数组（不提示，不臆造）。
+  if (deps.pendingComments instanceof Map) {
+    try {
+      if (mtimeMs > 0) {
+        const tree = pruneTrashed(await store.readTree());
+        deps.pendingComments.set(key, pendingCommentIds(tree));
+        const iso = lastStateAt(tree);
+        deps.lastStateAt?.set(key, iso ? Date.parse(iso) : 0);
+      } else {
+        deps.pendingComments.set(key, []);
+        deps.lastStateAt?.set(key, 0);
+      }
+    } catch {
+      deps.pendingComments.set(key, []);
+      deps.lastStateAt?.set(key, 0);
+    }
+  }
 }
 
 /**
@@ -414,6 +434,22 @@ export function createToolDefinitions(deps) {
       execute: wrap(async ({ store, sessionId }) => computeBoardStatus({ store, turns: deps.turns, sessionId }))
     },
 
+    compass_comment: {
+      description:
+        "在任务/需求上追加一条问答消息（v1.58 / B-86）：只写追溯链的 kind=comment 事件，不改执行态/裁决态/详情/合并。用于「就这条任务提问或答复」，让来回跟着任务走，而不是散在会话里。正文非空、≤2000 字；要回复某条消息时把它的 at 传给 reply_to（可省）。",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        required: ["task_id", "text"],
+        properties: {
+          task_id: { type: "string", description: "目标节点 id（需求或任务）" },
+          text: { type: "string", description: "消息正文；非空、≤2000 字；允许换行" },
+          reply_to: { type: "string", description: "可选：要回复的那条 comment 的 at（ISO-8601，不晚于当前时间）" }
+        }
+      },
+      execute: wrap(async ({ compass }, args) => compass.comment(args))
+    },
+
     compass_migrate: {
       description:
         "旧 status.md 迁移（V3/B-44）：mode=preview 只读解析候选条目（行号段/关键词机械提示/标题路径）；mode=apply 按 items（AI 填 human_line/归属/ref）建树+详情+基线 v1——原话由插件按行段从文件逐字取出（AI 不传正文），成功后源文件归档改名 status-archive-<date>.md。apply 建议传 preview 返回的 file_mtime，文件变了会要求重新 preview。",
@@ -464,7 +500,11 @@ export function apply(ctx) {
     sessionsRoot: sessionsRootOf(dshHome()),
     fallbackTurns: new Map(),
     // v1.38 / B-64：板面 mtime 缓存（agent 作用域 runtime context provider 同步读取）
-    boardMtime: new Map()
+    boardMtime: new Map(),
+    // v1.58 / B-86e：待回复节点缓存（同上，同步 provider 只能读缓存）
+    pendingComments: new Map(),
+    // v1.58：最后一次「变更」的时间（新鲜度锚点，问答不计）
+    lastStateAt: new Map()
   };
 
   // 轮次来源 1：会话事件流（权威）；与 dsh-session-persistence-jsonl 同款订阅
@@ -502,7 +542,9 @@ export function apply(ctx) {
             boardFreshnessContext({
               turns: deps.turns,
               sessionId,
-              boardMtimeMs: () => deps.boardMtime.get(key) ?? 0
+              boardMtimeMs: () => deps.boardMtime.get(key) ?? 0,
+              pendingComments: () => deps.pendingComments?.get(key) ?? [],
+              anchorMs: () => deps.lastStateAt?.get(key) ?? 0
             })
           ),
         "compass: board freshness context"

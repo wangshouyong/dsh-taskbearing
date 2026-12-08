@@ -31,10 +31,20 @@ export function isTrashed(node) {
   return typeof node?.trashedAt === "string" && node.trashedAt.length > 0;
 }
 
+/**
+ * 只取「变更」事件（v1.58 /〔B-86〕）：问答（comment）不是操作，不参与撞车/排序/新鲜度。
+ * @param {any} node
+ */
+export function statePointers(node) {
+  const pointers = node?.pointers;
+  if (!Array.isArray(pointers)) return [];
+  return pointers.filter((item) => (item?.kind ?? "state") !== "comment");
+}
+
 /** @param {any} node */
 function lastPointerTime(node) {
-  const pointers = node?.pointers;
-  if (!Array.isArray(pointers) || pointers.length === 0) return 0;
+  const pointers = statePointers(node);
+  if (pointers.length === 0) return 0;
   const last = pointers[pointers.length - 1];
   const time = last?.at ? Date.parse(last.at) : 0;
   return Number.isFinite(time) ? time : 0;
@@ -171,8 +181,8 @@ export function collisionOf(node, currentSessionId, options = {}) {
   if (!currentSessionId || typeof currentSessionId !== "string") return null;
   if (!ACTIVE_EXEC_STATES.has(node?.exec_state)) return null;
   if (TERMINAL_COLLISION_VERDICTS.has(node?.verdict_state ?? null)) return null;
-  const pointers = node?.pointers;
-  if (!Array.isArray(pointers) || pointers.length === 0) return null;
+  const pointers = statePointers(node);
+  if (pointers.length === 0) return null;
   const last = pointers[pointers.length - 1];
   const session = typeof last?.session === "string" ? last.session : "";
   if (!session || session === currentSessionId) return null;

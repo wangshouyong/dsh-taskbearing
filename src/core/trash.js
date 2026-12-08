@@ -14,7 +14,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { CODES, CompassError, fail } from "./errors.js";
+import { CODES, CompassError, fail, failAggregate } from "./errors.js";
 import { assertId } from "./ids.js";
 import { KIND_REQUIREMENT, collectSubtreeIds, findNode, findParent, isTrashed, syncRequirementExecStates, walk } from "./tree.js";
 
@@ -83,13 +83,23 @@ export function trashedAncestorOf(tree, id) {
  * @returns {{discarded: string[], skipped: string[]}}
  */
 export function discardNodes(tree, ids, at) {
+  // v1.61 /〔B-89〕：先把「不存在的 id」一次收全，别逐个报
+  const missing = ids.filter((id) => !findNode(tree, id));
+  if (missing.length > 0) {
+    failAggregate(
+      CODES.TASK_NOT_FOUND,
+      `节点不存在：${missing.join("、")}`,
+      missing.map((id) => ({ code: CODES.TASK_NOT_FOUND, message: `节点不存在：${id}` })),
+      "先用 compass_read(scope=tree) 核对真实 id，再重新丢弃；本次未写入任何数据。",
+      { missing }
+    );
+  }
   /** @type {string[]} */
   const discarded = [];
   /** @type {string[]} */
   const skipped = [];
   for (const id of ids) {
     const node = findNode(tree, id);
-    if (!node) fail(CODES.TASK_NOT_FOUND, `节点不存在：${id}`, { missing: [id] });
     if (isTrashed(node) || trashedAncestorOf(tree, id)) {
       skipped.push(id);
       continue;
@@ -109,21 +119,47 @@ export function discardNodes(tree, ids, at) {
  * @returns {{restored: string[], skipped: string[]}}
  */
 export function restoreNodes(tree, ids) {
+  // v1.61 /〔B-89〕：先整体校验（不存在的 id / 父节点仍在回收站的 id 一次收全），再动树
+  const missing = ids.filter((id) => !findNode(tree, id));
+  if (missing.length > 0) {
+    failAggregate(
+      CODES.TASK_NOT_FOUND,
+      `节点不存在：${missing.join("、")}`,
+      missing.map((id) => ({ code: CODES.TASK_NOT_FOUND, message: `节点不存在：${id}` })),
+      "先用 compass_read(scope=tree) 核对真实 id，再重新还原；本次未写入任何数据。",
+      { missing }
+    );
+  }
+  /** @type {Array<{code: string, message: string, details?: any}>} */
+  const blocked = [];
+  for (const id of ids) {
+    const node = findNode(tree, id);
+    if (isTrashed(node)) continue;
+    const ancestor = trashedAncestorOf(tree, id);
+    if (ancestor) {
+      blocked.push({
+        code: CODES.TRASH_NOT_FOUND,
+        message: `节点 ${id} 随父节点 ${ancestor} 一起在回收站里`,
+        details: { id, trashed_ancestor: ancestor }
+      });
+    }
+  }
+  if (blocked.length > 0) {
+    failAggregate(
+      CODES.TRASH_NOT_FOUND,
+      blocked[0].message,
+      blocked,
+      "先还原上一层的父节点，再还原这些子节点；本次未写入任何数据。",
+      { ...(blocked[0].details ?? {}), blocked: blocked.map((item) => item.details) }
+    );
+  }
   /** @type {string[]} */
   const restored = [];
   /** @type {string[]} */
   const skipped = [];
   for (const id of ids) {
     const node = findNode(tree, id);
-    if (!node) fail(CODES.TASK_NOT_FOUND, `节点不存在：${id}`, { missing: [id] });
     if (!isTrashed(node)) {
-      const ancestor = trashedAncestorOf(tree, id);
-      if (ancestor) {
-        fail(CODES.TRASH_NOT_FOUND, `节点 ${id} 随父节点 ${ancestor} 一起在回收站里；请先还原父节点`, {
-          id,
-          trashed_ancestor: ancestor
-        });
-      }
       skipped.push(id);
       continue;
     }
@@ -146,7 +182,7 @@ export function restoreNodes(tree, ids) {
 export function inspectPurge(tree, id) {
   const targetId = assertId(id);
   const node = findNode(tree, targetId);
-  if (!node) fail(CODES.TASK_NOT_FOUND, `节点不存在：${targetId}`, { missing: [targetId] });
+  if (!node) fail(CODES.TASK_NOT_FOUND, `节点不存在：${targetId}（先 compass_read(scope=tree) 核对真实 id）`, { missing: [targetId] });
   if (!isTrashed(node)) {
     fail(CODES.TRASH_NOT_FOUND, `节点 ${targetId} 不在回收站里；只有已丢弃的节点才能彻底删除`, { id: targetId });
   }

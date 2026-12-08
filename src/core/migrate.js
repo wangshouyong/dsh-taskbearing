@@ -13,7 +13,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { addRequirement } from "./baseline.js";
-import { CODES, CompassError, fail } from "./errors.js";
+import { CODES, CompassError, fail, failAggregate } from "./errors.js";
 import { assertId, nextRequirementId, nextTaskId } from "./ids.js";
 import {
   assertExecState,
@@ -178,16 +178,16 @@ export async function previewMigration(filePath) {
 
 /** @param {unknown} value @param {string} field */
 function line(value, field) {
-  if (typeof value !== "string") fail(CODES.MIGRATE_ITEM_INVALID, `${field} 必须是字符串`);
+  if (typeof value !== "string") fail(CODES.MIGRATE_ITEM_INVALID, `${field} 必须是字符串。下一步：把它写成字符串（title/human_line 用一句话）。`);
   const text = value.replace(/\s*[\r\n]+\s*/g, " ").trim();
-  if (!text) fail(CODES.MIGRATE_ITEM_INVALID, `${field} 不能为空`);
+  if (!text) fail(CODES.MIGRATE_ITEM_INVALID, `${field} 不能为空。下一步：补一句人话（例如 human_line:"把登录改成扫码"）。`);
   return text;
 }
 
 /** @param {unknown} value */
 function optionalText(value) {
   if (value === undefined || value === null) return null;
-  if (typeof value !== "string") fail(CODES.MIGRATE_ITEM_INVALID, "可选文本字段必须是字符串");
+  if (typeof value !== "string") fail(CODES.MIGRATE_ITEM_INVALID, "可选文本字段必须是字符串。下一步：note/detail 要么省略，要么给字符串。");
   const text = value.trim();
   return text ? text : null;
 }
@@ -221,12 +221,12 @@ export function excerptByRef(lines, ref, filePath = "") {
 function positionIndex(parent, after, before) {
   const hasAfter = after !== undefined && after !== null && String(after).trim() !== "";
   const hasBefore = before !== undefined && before !== null && String(before).trim() !== "";
-  if (hasAfter && hasBefore) fail(CODES.POSITION_CONFLICT, "after 与 before 互斥，只能传一个");
+  if (hasAfter && hasBefore) fail(CODES.POSITION_CONFLICT, "after 与 before 互斥，只能传一个。下一步：二选一；不确定顺序就都不传（默认追加到末尾）。");
   if (!hasAfter && !hasBefore) return parent.children.length;
   const siblingId = String(hasAfter ? after : before).trim();
   const index = parent.children.findIndex((child) => child.id === siblingId);
   if (index < 0) {
-    fail(CODES.SIBLING_NOT_FOUND, `兄弟节点不存在或不在同一父节点下：${siblingId}`, {
+    fail(CODES.SIBLING_NOT_FOUND, `兄弟节点不存在或不在同一父节点下：${siblingId}。下一步：先用 compass_read(scope=tree) 核对；不确定就别传 after/before。`, {
       sibling_id: siblingId,
       parent_id: parent.id
     });
@@ -280,21 +280,24 @@ export async function applyMigration(store, args = {}, deps = {}) {
   }
   const items = args.items;
   if (!Array.isArray(items) || items.length === 0) {
-    fail(CODES.MIGRATE_ITEM_INVALID, "items 必须是非空数组");
+    fail(CODES.MIGRATE_ITEM_INVALID, "items 必须是非空数组（至少要有一项 {type,title,human_line,ref}）。下一步：按 preview 给的结构补 items 后重新 apply。");
   }
   if (items.length > MAX_ITEMS) {
-    fail(CODES.MIGRATE_ITEM_INVALID, `单次迁移最多 ${MAX_ITEMS} 项（当前 ${items.length}）`);
+    fail(CODES.MIGRATE_ITEM_INVALID, `单次迁移最多 ${MAX_ITEMS} 项（当前 ${items.length}）。下一步：拆成多次 apply，每次不超过 ${MAX_ITEMS} 项。`);
   }
 
   const sourceLines = source.text.split("\n");
   const pointerSessionOf = (ref) => `file:${source.path}#${ref}`;
   const pointerAt = source.mtime.toISOString();
 
-  /** 先做全部参数校验（不写数据） */
-  const normalizedItems = items.map((item) => {
+  /** 先做全部参数校验（不写数据）；v1.61 /〔B-89〕逐项收集，最后一次性报全 */
+  /** @type {Array<{code: string, message: string, details?: any}>} */
+  const itemProblems = [];
+  /** @param {any} item */
+  const normalizeItem = (item) => {
     const type = String(item?.type ?? "").trim();
     if (type !== "requirement" && type !== "task") {
-      fail(CODES.MIGRATE_ITEM_INVALID, `item.type 必须是 requirement 或 task（当前：${type || "(空)"}）`);
+      fail(CODES.MIGRATE_ITEM_INVALID, `item.type 必须是 requirement 或 task（当前：${type || "(空)"}）。下一步：把该项 type 改成 requirement 或 task。`);
     }
     const title = line(item?.title, "title");
     const humanLine = line(item?.human_line, "human_line");
@@ -308,10 +311,10 @@ export async function applyMigration(store, args = {}, deps = {}) {
     }
     const parentId = type === "task" ? String(item?.parent_id ?? "").trim() : "";
     if (type === "task" && !parentId) {
-      fail(CODES.MIGRATE_ITEM_INVALID, "迁移任务必须给 parent_id（挂在需求或任务下）", { title });
+      fail(CODES.MIGRATE_ITEM_INVALID, "迁移任务必须给 parent_id（挂在需求或任务下）。下一步：补 parent_id（指向本次要建/已存在的需求或任务 id）。", { title });
     }
     if (type === "requirement" && (item?.after || item?.before)) {
-      fail(CODES.MIGRATE_ITEM_INVALID, "after/before 仅 type=task 允许（需求按创建顺序排）", { title });
+      fail(CODES.MIGRATE_ITEM_INVALID, "after/before 仅 type=task 允许（需求按创建顺序排）。下一步：去掉该项的 after/before，或把它改成 task。", { title });
     }
     let execState = null;
     if (item?.exec_state !== undefined) {
@@ -324,10 +327,10 @@ export async function applyMigration(store, args = {}, deps = {}) {
       verdict = normalizeVerdictForStorage(item.verdict_state) ?? null;
     }
     if (isTerminalVerdict(verdict) && !String(item?.dead_reason ?? "").trim()) {
-      fail(CODES.MIGRATE_ITEM_INVALID, `落「${verdict}」必须给 dead_reason`, { title });
+      fail(CODES.MIGRATE_ITEM_INVALID, `落「${verdict}」必须给 dead_reason。下一步：同一项补 dead_reason（一句话，引用用户裁决原话要点）。`, { title });
     }
     if (item?.dead_reason !== undefined && !isTerminalVerdict(verdict)) {
-      fail(CODES.MIGRATE_ITEM_INVALID, "dead_reason 只能随「已废弃 / 已替代」一起写", { title });
+      fail(CODES.MIGRATE_ITEM_INVALID, "dead_reason 只能随「已废弃 / 已替代」一起写。下一步：要么把 verdict_state 设为已废弃/已替代，要么删掉 dead_reason。", { title });
     }
     return {
       type,
@@ -345,7 +348,32 @@ export async function applyMigration(store, args = {}, deps = {}) {
       after: item?.after,
       before: item?.before
     };
+  };
+
+  /** @type {any[]} */
+  const normalizedItems = [];
+  items.forEach((item, index) => {
+    try {
+      normalizedItems.push(normalizeItem(item));
+    } catch (err) {
+      const code = err instanceof CompassError ? err.code : CODES.MIGRATE_ITEM_INVALID;
+      const title = typeof item?.title === "string" && item.title.trim() ? `（${item.title.trim().slice(0, 20)}）` : "";
+      itemProblems.push({
+        code,
+        message: `第 ${index + 1} 项${title}：${err instanceof Error ? err.message : String(err)}`,
+        details: { index, ...(err?.details ?? {}) }
+      });
+    }
   });
+  if (itemProblems.length > 0) {
+    failAggregate(
+      itemProblems[0].code,
+      itemProblems[0].message,
+      itemProblems,
+      "按上面逐项修正 items 后重新 apply（建议先 preview 核对 ref）；本次未写入任何数据。",
+      { failed_items: itemProblems.length, total_items: items.length }
+    );
+  }
 
   return store.run(async () => {
     const tree = await store.readTree();
@@ -403,7 +431,7 @@ export async function applyMigration(store, args = {}, deps = {}) {
       }
 
       const parent = findNode(tree, item.parentId);
-      if (!parent) fail(CODES.PARENT_NOT_FOUND, `父节点不存在：${item.parentId}`, { parent_id: item.parentId });
+      if (!parent) fail(CODES.PARENT_NOT_FOUND, `父节点不存在：${item.parentId}。下一步：先用 compass_read(scope=tree) 确认 parent_id 存在（或先建父节点）。`, { parent_id: item.parentId });
       if (parent.kind === KIND_PROJECT) {
         fail(CODES.MIGRATE_ITEM_INVALID, "project 根下不能直接挂任务：请挂到需求下");
       }

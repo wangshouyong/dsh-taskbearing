@@ -25,8 +25,10 @@ import {
   collectSubtreeIds,
   findNode,
   flattenLite,
+  isAwaitingReply,
   isIsoTimestamp,
   isTrashed,
+  pendingCommentIds,
   pruneTrashed,
   syncRequirementExecStates
 } from "./tree.js";
@@ -109,8 +111,8 @@ export function createCompass(deps) {
     const isParent = options.role === "parent";
     const node = findNode(tree, id);
     if (!node) {
-      if (isParent) fail(CODES.PARENT_NOT_FOUND, `父节点不存在：${id}（先 compass_read(scope=tree) 确认父 id）`, { parent_id: id, missing: [id] });
-      fail(CODES.TASK_NOT_FOUND, `节点不存在：${id}（先 compass_read(scope=tree) 核对真实 id）`, { missing: [id] });
+      if (isParent) fail(CODES.PARENT_NOT_FOUND, `父节点不存在：${id}（先 compass_read(scope=tree) 核对真实 id）（先 compass_read(scope=tree) 确认父 id）`, { parent_id: id, missing: [id] });
+      fail(CODES.TASK_NOT_FOUND, `节点不存在：${id}（先 compass_read(scope=tree) 核对真实 id）（先 compass_read(scope=tree) 核对真实 id）`, { missing: [id] });
     }
     if (isTrashed(node) || trashedAncestorOf(tree, id)) {
       fail(
@@ -123,13 +125,27 @@ export function createCompass(deps) {
   }
 
   /**
-   * @param {string} note
-   * @returns {{session: string, at: string, note: string, turn?: number}}
+   * 状态快照（v1.58 /〔B-86〕）：只取双线状态，用于记录一次变更的前后态。
+   * @param {any} node
+   * @returns {{exec_state: string, verdict_state: string|null}}
    */
-  function pointer(note) {
-    /** @type {{session: string, at: string, note: string, turn?: number}} */
-    const out = { session: sessionId, at: isoNow(), note };
+  function snap(node) {
+    return { exec_state: node.exec_state ?? null, verdict_state: node.verdict_state ?? null };
+  }
+
+  /**
+   * @param {string} note
+   * @param {{from?: any, to?: any}} [change] 变更前后态（状态/裁决真正变化时必带；建树时 from=null）
+   * @returns {{kind: string, session: string, at: string, note: string, turn?: number, from?: any, to?: any}}
+   */
+  function pointer(note, change) {
+    /** @type {{kind: string, session: string, at: string, note: string, turn?: number, from?: any, to?: any}} */
+    const out = { kind: "state", session: sessionId, at: isoNow(), note };
     if (turn !== null) out.turn = turn;
+    if (change) {
+      if (change.from !== undefined) out.from = change.from;
+      if (change.to !== undefined) out.to = change.to;
+    }
     return out;
   }
 
@@ -140,7 +156,7 @@ export function createCompass(deps) {
    * @param {string} session
    */
   function historyPointer(note, at, session) {
-    return { session, at, note };
+    return { kind: "state", session, at, note };
   }
 
   /**
@@ -281,7 +297,7 @@ export function createCompass(deps) {
     const hasAfter = after !== undefined && after !== null && String(after).trim() !== "";
     const hasBefore = before !== undefined && before !== null && String(before).trim() !== "";
     if (hasAfter && hasBefore) {
-      fail(CODES.POSITION_CONFLICT, "after 与 before 互斥，只能传一个");
+      fail(CODES.POSITION_CONFLICT, "after 与 before 互斥，只能传一个。下一步：二选一；不确定顺序就都不传（默认追加到末尾）。");
     }
     if (!hasAfter && !hasBefore) return parent.children.length;
     const siblingId = String(hasAfter ? after : before).trim();
@@ -365,7 +381,9 @@ export function createCompass(deps) {
     }
 
     const original = await resolveOriginalInput(args, warnings);
-    tree.root.children.push(newNode(KIND_REQUIREMENT, id, title, humanLine, pointer(note)));
+    const reqNode = newNode(KIND_REQUIREMENT, id, title, humanLine, null);
+    reqNode.pointers = [pointer(note, { from: null, to: snap(reqNode) })];
+    tree.root.children.push(reqNode);
     addRequirement(model, {
       id,
       title,
@@ -428,7 +446,9 @@ export function createCompass(deps) {
     }
 
     const id = nextTaskId(parent, treeIds(tree));
-    parent.children.splice(positionIndex(parent, args.after, args.before), 0, newNode(KIND_TASK, id, title, humanLine, pointer(note)));
+    const taskNode = newNode(KIND_TASK, id, title, humanLine, null);
+    taskNode.pointers = [pointer(note, { from: null, to: snap(taskNode) })];
+    parent.children.splice(positionIndex(parent, args.after, args.before), 0, taskNode);
 
     if (args.detail !== undefined) {
       await store.writeDetail(id, String(args.detail));
@@ -991,7 +1011,7 @@ export function createCompass(deps) {
       );
     }
     if (hasDead && !hasVerdict) {
-      fail(CODES.INVALID_ARG, "dead_reason 只能随「已废弃 / 已替代」一起写（复活时由插件自动清空）");
+      fail(CODES.INVALID_ARG, "dead_reason 只能随「已废弃 / 已替代」一起写。下一步：要么把 verdict_state 设为已废弃/已替代，要么删掉 dead_reason。（复活时由插件自动清空）");
     }
 
     /** 本次提交的 details 原始表（分类在读到树之后做：完成说明 vs 祖先链汇总，B-62） */
@@ -1141,7 +1161,7 @@ export function createCompass(deps) {
     }
     for (const id of ids) {
       const node = findNode(tree, id);
-      if (!node) fail(CODES.TASK_NOT_FOUND, `节点不存在：${id}`, { missing: [id] });
+      if (!node) fail(CODES.TASK_NOT_FOUND, `节点不存在：${id}（先 compass_read(scope=tree) 核对真实 id）`, { missing: [id] });
       if (node.kind === KIND_PROJECT) fail(CODES.INVALID_ARG, "project 根节点不可更新（它只是隐式容器）");
       const currentVerdict = node.verdict_state ?? null;
       let nextVerdict = currentVerdict;
@@ -1197,6 +1217,7 @@ export function createCompass(deps) {
     for (const plan of plans) {
       const node = plan.node;
       let changed = false;
+      const before = snap(node);
 
       if (hasExec && node.exec_state !== args.exec_state) {
         node.exec_state = args.exec_state;
@@ -1222,7 +1243,7 @@ export function createCompass(deps) {
       }
 
       if (changed && note) {
-        node.pointers.push(pointer(note));
+        node.pointers.push(pointer(note, { from: before, to: snap(node) }));
         updated.push(node.id);
         dirty = true;
       } else if (changed) {
@@ -1238,7 +1259,7 @@ export function createCompass(deps) {
       const target = findNode(tree, ids[0]);
       if (!updated.includes(ids[0])) updated.push(ids[0]);
       if (note && target && !target.pointers.some((pointerItem) => pointerItem.note === note)) {
-        target.pointers.push(pointer(note));
+        target.pointers.push(pointer(note, { from: snap(target), to: snap(target) }));
       }
     }
 
@@ -1249,7 +1270,7 @@ export function createCompass(deps) {
       if (!updated.includes(id)) updated.push(id);
       const target = findNode(tree, id);
       if (note && target && !target.pointers.some((pointerItem) => pointerItem.note === note)) {
-        target.pointers.push(pointer(note));
+        target.pointers.push(pointer(note, { from: snap(target), to: snap(target) }));
       }
     }
 
@@ -1260,7 +1281,7 @@ export function createCompass(deps) {
       if (!updated.includes(id)) updated.push(id);
       const target = findNode(tree, id);
       if (note && target && !target.pointers.some((pointerItem) => pointerItem.note === note)) {
-        target.pointers.push(pointer(note));
+        target.pointers.push(pointer(note, { from: snap(target), to: snap(target) }));
       }
     }
 
@@ -1300,13 +1321,13 @@ export function createCompass(deps) {
    */
   function normalizeRefs(refs) {
     if (!Array.isArray(refs) || refs.length === 0) {
-      fail(CODES.IMPORT_ITEM_INVALID, "refs 必须是非空数组，形如 [{session, index}]");
+      fail(CODES.IMPORT_ITEM_INVALID, "refs 必须是非空数组，形如 [{session, index}]。下一步：先用 compass_import(mode=preview) 看 refs 结构再回填。");
     }
     return refs.map((ref) => {
       const session = String(ref?.session ?? "").trim();
       const index = Number(ref?.index);
       if (!session || !Number.isInteger(index) || index < 1) {
-        fail(CODES.IMPORT_ITEM_INVALID, "refs 每项必须是 {session: 字符串, index: 正整数}", { ref });
+        fail(CODES.IMPORT_ITEM_INVALID, "refs 每项必须是 {session: 字符串, index: 正整数}。下一步：按 preview 返回的 refs 原样复制。", { ref });
       }
       return { session, index };
     });
@@ -1354,7 +1375,7 @@ export function createCompass(deps) {
     }
     const items = args.items;
     if (!Array.isArray(items) || items.length === 0) {
-      fail(CODES.IMPORT_ITEM_INVALID, "items 必须是非空数组");
+      fail(CODES.IMPORT_ITEM_INVALID, "items 必须是非空数组（回填至少要有一项）。下一步：先 preview 拿到候选，再挑要回填的项。");
     }
     if (items.length > APPLY_MAX) {
       fail(CODES.IMPORT_LIMIT, `单次回填最多 ${APPLY_MAX} 项（当前 ${items.length} 项）`, { max: APPLY_MAX });
@@ -1365,7 +1386,7 @@ export function createCompass(deps) {
     for (const item of items) {
       const type = String(item?.type ?? "").trim();
       if (type !== "requirement" && type !== "task") {
-        fail(CODES.IMPORT_ITEM_INVALID, `item.type 必须是 requirement 或 task（当前：${type || "(空)"}）`);
+        fail(CODES.IMPORT_ITEM_INVALID, `item.type 必须是 requirement 或 task（当前：${type || "(空)"}）。下一步：把该项 type 改成 requirement 或 task。`);
       }
       const title = line(item?.title, "title");
       const humanLine = line(item?.human_line, "human_line");
@@ -1382,15 +1403,15 @@ export function createCompass(deps) {
       if (item?.verdict_state !== undefined) assertVerdictInput(item.verdict_state);
       const verdict = item?.verdict_state !== undefined ? normalizeVerdictForStorage(item.verdict_state) ?? null : null;
       if (isTerminalVerdict(verdict) && !String(item?.dead_reason ?? "").trim()) {
-        fail(CODES.IMPORT_ITEM_INVALID, `落「${verdict}」必须给 dead_reason`, { title });
+        fail(CODES.IMPORT_ITEM_INVALID, `落「${verdict}」必须给 dead_reason。下一步：同一项补 dead_reason（一句话，引用用户裁决原话要点）。`, { title });
       }
       if (item?.dead_reason !== undefined && !isTerminalVerdict(verdict)) {
-        fail(CODES.IMPORT_ITEM_INVALID, "dead_reason 只能随「已废弃 / 已替代」一起写", { title });
+        fail(CODES.IMPORT_ITEM_INVALID, "dead_reason 只能随「已废弃 / 已替代」一起写。下一步：要么把 verdict_state 设为已废弃/已替代，要么删掉 dead_reason。", { title });
       }
       const hasAfter = item?.after !== undefined && item?.after !== null && String(item.after).trim() !== "";
       const hasBefore = item?.before !== undefined && item?.before !== null && String(item.before).trim() !== "";
       if (type === "requirement" && (hasAfter || hasBefore)) {
-        fail(CODES.IMPORT_ITEM_INVALID, "after/before 仅 type=task 允许（需求按创建顺序排）", { title });
+        fail(CODES.IMPORT_ITEM_INVALID, "after/before 仅 type=task 允许（需求按创建顺序排）。下一步：去掉该项的 after/before，或把它改成 task。", { title });
       }
       ops.push({ item: { ...item, title, human_line: humanLine }, refs, refMessages });
     }
@@ -1414,9 +1435,9 @@ export function createCompass(deps) {
       let parent = null;
       if (type === "task") {
         const parentId = String(item.parent_id ?? "").trim();
-        if (!parentId) fail(CODES.PARENT_REQUIRED, "回填任务必须给 parent_id（挂在需求或任务下）");
+        if (!parentId) fail(CODES.PARENT_REQUIRED, "回填任务必须给 parent_id（挂在需求或任务下）。下一步：补 parent_id（指向本次回填或已存在的父节点）。");
         parent = findNode(tree, parentId);
-        if (!parent) fail(CODES.PARENT_NOT_FOUND, `父节点不存在：${parentId}`, { parent_id: parentId });
+        if (!parent) fail(CODES.PARENT_NOT_FOUND, `父节点不存在：${parentId}。下一步：先用 compass_read(scope=tree) 确认父 id；或先回填父节点。`, { parent_id: parentId });
         if (parent.kind === KIND_PROJECT) {
           fail(CODES.INVALID_ARG, "project 根下不能直接挂任务：请回填到需求下");
         }
@@ -1561,7 +1582,7 @@ export function createCompass(deps) {
 
     const index = positionIndex(parent, args.after, args.before);
     parent.children.splice(index, 0, source);
-    source.pointers.push(pointer(note));
+    source.pointers.push(pointer(note, { from: snap(source), to: snap(source) }));
     await writeSyncedTree(tree);
     return { moved: sourceId, from: oldParent.id, to: parentId };
   }
@@ -1581,7 +1602,7 @@ export function createCompass(deps) {
       assertId(id);
       const tree = await store.readTree();
       const node = findNode(tree, id);
-      if (!node) fail(CODES.TASK_NOT_FOUND, `节点不存在：${id}`, { missing: [id] });
+      if (!node) fail(CODES.TASK_NOT_FOUND, `节点不存在：${id}（先 compass_read(scope=tree) 核对真实 id）`, { missing: [id] });
       if (node.kind === KIND_PROJECT) fail(CODES.INVALID_ARG, "project 根节点没有详情");
       return { id, detail: await store.readDetail(id), note: await store.readNote(id) };
     }
@@ -1659,7 +1680,7 @@ export function createCompass(deps) {
     const missing = [];
     if (!source) missing.push(sourceId);
     if (!target) missing.push(targetId);
-    if (missing.length > 0) fail(CODES.TASK_NOT_FOUND, `节点不存在：${missing.join("、")}`, { missing });
+    if (missing.length > 0) fail(CODES.TASK_NOT_FOUND, `节点不存在：${missing.join("、")}（先 compass_read(scope=tree) 核对真实 id）`, { missing });
     if (sourceId === targetId) fail(CODES.SELF_MERGE, "source_id 不能等于 target_id");
     if (source.kind === KIND_PROJECT || target.kind === KIND_PROJECT) {
       fail(CODES.INVALID_ARG, "project 根节点不参与合并");
@@ -1668,9 +1689,71 @@ export function createCompass(deps) {
     assertWritable(tree, targetId);
 
     source.merged_into = targetId;
-    source.pointers.push(pointer(note));
+    source.pointers.push(pointer(note, { from: snap(source), to: snap(source) }));
     await writeSyncedTree(tree);
     return { merged_into: targetId };
+  }
+
+  // ---------------------------------------------------------------- comment（v1.58 / B-86）
+
+  const COMMENT_MAX_CHARS = 2000;
+
+  /**
+   * 追加一条问答消息：只写 `kind="comment"` 的 pointer，不改执行态/裁决态/详情/合并。
+   * 契约 §5.16。
+   * @param {{task_id?: string, text?: string, reply_to?: string|null}} [args]
+   */
+  async function comment(args = {}) {
+    const id = String(args.task_id ?? "").trim();
+    if (!id) {
+      fail(CODES.INVALID_ARG, 'task_id 必填（需求或任务 id）。下一步：compass_comment({task_id:"R-001-T-2", text:"…"})');
+    }
+    const text = typeof args.text === "string" ? args.text.replace(/\r\n/g, "\n").replace(/\s+$/, "") : "";
+    if (!text.trim()) {
+      fail(
+        CODES.COMMENT_TEXT_REQUIRED,
+        'compass_comment 正文为空。下一步：把问题或答复写进 text，例如 text:"这个 1px padding 能删吗？"'
+      );
+    }
+    if (text.length > COMMENT_MAX_CHARS) {
+      fail(CODES.COMMENT_TOO_LONG, `正文 ${text.length} 字，超过 ${COMMENT_MAX_CHARS} 字上限；请精简或拆成多条再问`, {
+        length: text.length,
+        limit: COMMENT_MAX_CHARS
+      });
+    }
+    const replyToRaw = args.reply_to === undefined || args.reply_to === null ? "" : String(args.reply_to).trim();
+    if (replyToRaw && !isIsoTimestamp(replyToRaw)) {
+      fail(CODES.INVALID_ARG, `reply_to 必须是 ISO-8601 时间戳（取上一条 comment 的 at）；收到：${replyToRaw}`);
+    }
+    if (replyToRaw && Date.parse(replyToRaw) > now().getTime()) {
+      fail(CODES.INVALID_ARG, `reply_to 不能晚于当前时间（它应当指向一条已存在的消息）：${replyToRaw}`);
+    }
+
+    const tree = await store.readTree();
+    const node = findNode(tree, id);
+    if (!node) fail(CODES.TASK_NOT_FOUND, `节点不存在：${id}（先 compass_read(scope=tree) 核对真实 id）`, { missing: [id] });
+    if (node.kind === KIND_PROJECT) fail(CODES.INVALID_ARG, "project 根节点不能挂讨论（请选需求或任务）");
+    if (isTrashed(node)) {
+      fail(
+        CODES.COMMENT_TARGET_TRASHED,
+        `节点 ${id} 在回收站里，不能讨论；请让用户在任务板「回收站」还原后再操作`,
+        { id }
+      );
+    }
+
+    /** @type {{kind: string, author: string, session: string, at: string, note: string, turn?: number, reply_to?: string}} */
+    const entry = { kind: "comment", author: "agent", session: sessionId, at: isoNow(), note: text };
+    if (turn !== null) entry.turn = turn;
+    if (replyToRaw) entry.reply_to = replyToRaw;
+    node.pointers.push(entry);
+    await writeSyncedTree(tree);
+
+    return {
+      node_id: id,
+      pointer: entry,
+      open_questions: isAwaitingReply(node) ? 1 : 0,
+      pending_total: pendingCommentIds(pruneTrashed(tree)).length
+    };
   }
 
   // ---------------------------------------------------------------- migrate（V3，B-44）
@@ -1696,6 +1779,7 @@ export function createCompass(deps) {
     merge: mutate(merge),
     import: importBoard,
     move: mutate(moveNode),
+    comment: mutate(comment),
     migrate
   };
 }

@@ -150,3 +150,36 @@ test("extractFileAnchors：中文标点紧邻路径不前并后并（B-57 回归
     ["docs/contract.md", "D:/workspace/app/README.md"]
   );
 });
+
+test("含空格的路径（B-88）：反引号整段 / 纯文本存在 / 不存在时给全路径 / 散文不误并", async () => {
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "compass-space-path-"));
+  try {
+    const spaced = path.join(root, "方 案 文档 v1.9.md");
+    await fs.writeFile(spaced, "x", "utf8");
+
+    // 1) 反引号整段：真实存在 ⇒ 不报缺失
+    const wrapped = checkDetailPaths("见 `" + spaced + "` 这一版", root);
+    assert.deepEqual(wrapped.missing, []);
+    assert.equal(wrapped.checked[0].path, spaced.replace(/\\/g, "/"));
+
+    // 2) 纯文本（无反引号）：靠「存在性判定」把整段并回来
+    const plain = checkDetailPaths("见 " + spaced + " 这一版", root);
+    assert.deepEqual(plain.missing, []);
+    assert.equal(plain.checked[0].path, spaced.replace(/\\/g, "/"));
+
+    // 3) 不存在的含空格路径：报全路径，而不是被截断的末段
+    const missingPath = path.join(root, "压 根 没 有.md").replace(/\\/g, "/");
+    const missing = checkDetailPaths("见 `" + missingPath + "`", root);
+    assert.equal(missing.missing.length, 1);
+    assert.equal(missing.missing[0].path, missingPath);
+
+    // 4) 散文（不是文件）：不许被并成路径而误拒
+    const prose = checkDetailPaths("见 " + root + " 里的 v1.9 说明", root);
+    assert.deepEqual(prose.missing, []);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
