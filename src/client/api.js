@@ -76,6 +76,12 @@ export const CompassApi = {
     fetchJson(
       `/api/compass/session-turn${qs({ cwd, session: params?.session, turn: params?.turn, at: params?.at })}`
     ),
+  project: (cwd) => fetchJson(`/api/compass/project${qs({ cwd })}`),
+  saveProject: (cwd, action) => fetchJson("/api/compass/project", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...action, cwd })
+  }),
   tree: (cwd, ifmtime) => fetchJson(`/api/compass/tree${qs({ cwd, ifmtime })}`),
   /**
    * 无板面数据时的历史会话摘要（B-63，v1.32）：只读，只列会话目录 + stat。

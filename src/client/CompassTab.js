@@ -6,6 +6,8 @@
 
 import * as React from "react";
 import { CompassApi, ApiError } from "./api.js";
+import { ProjectCenter, ProjectNavigation, ProjectTrace, useProject } from "./ProjectCenter.js";
+import { projectHandoff } from "./project-view.js";
 import { BACKFILL_PROMPT, INIT_PROMPT, describeUninitialized } from "./uninitialized.js";
 import {
   areRowPropsEqual,
@@ -895,6 +897,7 @@ function PointerRow({ pointer, index, getSessionLinkState, hostSession, openSess
 
 /** 详情弹层。 */
 function DetailPanel({
+  project,
   node,
   detail,
   noteState,
@@ -1140,6 +1143,7 @@ function DetailPanel({
             )
           )
         ),
+        pointerFilter === POINTER_FILTERS.ALL && h(ProjectTrace, { project, id: node.id }),
         staleHint ? h("div", { className: "detail-stale" }, staleHint) : null,
         filteredPointers.length === 0
           ? h(
@@ -1390,6 +1394,7 @@ useEffect(() => {
 
   const editing = noteState.status.state === "saving" || noteState.status.state === "dirty";
   const cwd = workspace?.cwd;
+  const project = { ...useProject(initialized ? cwd : null, tabVisible), tree };
 
   const fail = useCallback((err) => {
     const message = err instanceof ApiError ? err.message : err instanceof Error ? err.message : String(err);
@@ -1776,7 +1781,7 @@ useEffect(() => {
       detail?.detail ?? "",
       noteState.text,
       nodeAwaitingReply(node) ? openQuestions(node.pointers) : []
-    );
+    ) + (project.data && !project.error ? projectHandoff(project.data, node.id, tree) : `\n【项目中心】引用未载入，交接不完整。${project.error || "请刷新后重试。"}`);
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -1784,7 +1789,7 @@ useEffect(() => {
     } catch {
       setCopied(false);
     }
-  }, [detail, detailNode, noteState.text, loadRequirementSurface]);
+  }, [detail, detailNode, noteState.text, loadRequirementSurface, project.data, project.error, tree]);
 
   const jumpTo = useCallback((node) => {
     setExpanded((current) => ({ ...current, [node.id]: true }));
@@ -1905,6 +1910,16 @@ useEffect(() => {
   return h(
     "div",
     { className: "dsh-compass-root", "data-theme": theme, ref: rootRef },
+    h("div", { className: "topbar compass-main-tabs" }, h(ProjectNavigation, { project, active: project.target?.page ?? "tasks" })),
+    project.target ? h(ProjectCenter, { project, cwd, jumpSource: async item => {
+      if (!props.jumpToTurn) return "宿主未提供会话跳转";
+      const result = await props.jumpToTurn({ sessionId: item.session, currentSessionId: props.sessionId, turn: item.turn, at: item.at, cwd });
+      const message = describeJumpStatus(result, result?.plan ?? null);
+      if (!shouldCloseDetailAfterJump(result)) return message || "未能定位原对话";
+      project.close();
+      setDetailId(null);
+      setJumpNotice(message || "已定位并高亮");
+    } }) : h(React.Fragment, null,
     h(TopBar, {
       view,
       onView,
@@ -1951,7 +1966,8 @@ useEffect(() => {
               currentSessionId: props.sessionId,
               nowMs: nowTick
             })
-          : h(EmptyState, { kind: "loading", message: "加载任务板…" }),
+          : h(EmptyState, { kind: "loading", message: "加载任务板…" })
+    ),
     h(StatusBar, {
       workspaceLabel: workspace?.cwd ? workspace.cwd.split(/[\\/]/).filter(Boolean).pop() : null,
       lastUpdated: mtime ? new Date(mtime).toLocaleTimeString("zh-CN", { hour12: false }) : null,
@@ -1959,7 +1975,7 @@ useEffect(() => {
       dirty,
       boardBehind: boardStatus?.turns_with_activity_since_board_update ?? boardStatus?.turns_since_board_update ?? 0,
       blocked: execCounts ? execCounts["已阻塞"] : 0,
-      onRefresh: () => cwd && void loadTree(cwd)
+      onRefresh: () => cwd && void (project.target ? project.request() : loadTree(cwd))
     }),
     settingsOpen
       ? h(SettingsPanel, {
@@ -1991,6 +2007,7 @@ useEffect(() => {
       : null,
     detailId && detailNode
       ? h(DetailPanel, {
+          project: { ...project, open: (page, id) => { setDetailId(null); project.open(page, id); } },
           node: detailNode,
           detail: detail?.detail ?? "",
           noteState,
@@ -2021,7 +2038,7 @@ useEffect(() => {
             if (detailId) void openDetail(detailId);
           }
         })
-      : null,
+      : null
   );
 }
 

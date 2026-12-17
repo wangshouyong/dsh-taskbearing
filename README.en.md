@@ -9,6 +9,16 @@ It turns what you and the agent did together into a board you can always read, a
 
 ---
 
+## 0.3.0: keep the project's direction on the board
+
+- **Project goals**: the AI can read, propose and revise pending goals; each explicit confirmation creates a version with its rationale preserved.
+- **Rulings in chat**: respond naturally with approval, rejection or changes. The genuine wording, basis and turn are recorded; clicking in the panel is only a fallback.
+- **Ruling reuse**: one effective decision can be referenced by applicable parent/child tasks instead of being asked again.
+- **Task-chain direction review**: inspect current work, next work and the whole route, rather than letting individually plausible steps drift away from the goal.
+- **One sidebar**: fixed tabs for the task board, goals and rulings; goal and ruling rows reuse the task list, with full evidence behind the detail action.
+
+Project data lives in the workspace's `project.json` and is included in workspace exports. See [`docs/schema-v2.en.md`](docs/schema-v2.en.md), section 13.
+
 ## What it solves (from the human side)
 
 - **Lost direction**: dozens of turns in, you forget the original goal or why the direction changed → verbatim baseline + requirement tree.

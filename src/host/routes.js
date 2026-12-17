@@ -25,6 +25,7 @@ import {
   restoreNodes,
   writeTrashBackup
 } from "../core/trash.js";
+import { runProject } from './project.js';
 import { computeBoardStatus } from "./board-status.js";
 import { findSessionLogFile, isSessionId, readSessionMeta, resolveTurnForJump, summarizeWorkspaceSessions } from "./history.js";
 import { removeRuleBlock } from "./rules.js";
@@ -51,6 +52,7 @@ function isCompassError(err) {
 
 function statusOf(err) {
   if (!isCompassError(err)) return 500;
+  if (err.code === 'E_CONFLICT') return 409;
   if (err.code === CODES.NOT_INITIALIZED) return 404;
   return 400;
 }
@@ -70,7 +72,7 @@ export function registerCompassRoutes(webServer, deps) {
   const pluginVersion = deps.pluginVersion ?? "0.1.0";
 
   /** @type {Map<string, Store>} */
-  const stores = new Map();
+  const stores = deps.stores ?? new Map();
   const storeFor = (cwd) => {
     const normalized = normalizeCwd(cwd);
     let store = stores.get(normalized);
@@ -685,6 +687,18 @@ export function registerCompassRoutes(webServer, deps) {
       const method = (req.method ?? "GET").toUpperCase();
 
       if (method === "GET" && sub === "/current") return send(res, 200, await handleCurrent(url));
+      if (sub === '/project' && (method === 'GET' || method === 'POST')) {
+        if (method === 'POST' && (req.headers?.['sec-fetch-site'] === 'cross-site' ||
+            !/^application\/json(?:;|$)/i.test(req.headers?.['content-type'] ?? ''))) {
+          return send(res,403,{error:{code:CODES.INVALID_ARG,message:'请从项目中心提交 JSON 请求'}});
+        }
+        const body = method === 'GET' ? {action:'read',cwd:url.searchParams.get('cwd')} : await readBody(req);
+        const store = storeFor(body.cwd);
+        if (method==='POST' && !['resolve','propose'].includes(body.action)) fail(CODES.INVALID_ARG,'不支持的项目操作');
+        const state = await runProject(store,body,{ui:true});
+        if (method==='POST') deps.projectChanged?.(store.workspacePath,state);
+        return send(res,200,state,{'cache-control':'no-store'});
+      }
       if (method === "GET" && sub === "/tree") return send(res, 200, await handleTree(url));
       if (method === "GET" && sub === "/detail") return send(res, 200, await handleDetail(url));
       if (method === "GET" && sub === "/baseline") return send(res, 200, await handleBaseline(url));

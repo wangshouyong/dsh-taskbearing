@@ -117,6 +117,18 @@ function makeScroller({ turns = [], rails = [], pages = [], ignoreScroll = false
   return { doc, scroller, buttons, loaded };
 }
 
+function mountSession(doc, id, pane, visible = () => true) {
+  const query = doc.querySelector.bind(doc);
+  const root = {
+    querySelector: pane.querySelector.bind(pane),
+    querySelectorAll: pane.querySelectorAll.bind(pane),
+    getBoundingClientRect: () => ({ width: 800, height: 500 })
+  };
+  doc.querySelector = (selector) => selector === `[data-conversation-session="${id}"]`
+    ? (visible() ? root : null)
+    : query(selector);
+}
+
 test("turnSelector / isLoadEarlierLabel / isTurnRailLabel：中英文文案", () => {
   assert.equal(turnSelector(7), '[data-turn-tail="7"]');
   assert.equal(isLoadEarlierLabel("加载更早"), true);
@@ -315,6 +327,8 @@ test("locateTurn：没有现成锚点、没有导轨、没有「加载更早」�
 
 test("jumpToTurn：跨会话先 openSession 再定位；同会话不重复打开；无 turn / 打开失败", async () => {
   const { doc } = makeScroller({ turns: [6] });
+  const { doc: destination } = makeScroller({ turns: [6] });
+  mountSession(doc, "session-other", destination);
   const opened = [];
   const ok = await jumpToTurn(
     { sessionId: "session-other", turn: 6, currentSessionId: "session-now", openSession: (id) => (opened.push(id), true) },
@@ -334,6 +348,48 @@ test("jumpToTurn：跨会话先 openSession 再定位；同会话不重复打开
     { document: doc }
   );
   assert.equal(failed.reason, "open-failed");
+});
+
+test("jumpToTurn：跨会话按实际就绪时间定位，忽略来源会话的同号轮次与导轨", async () => {
+  for (const readyAt of [0, 1800]) {
+    const source = makeScroller({ turns: [6], rails: [6] });
+    const destination = makeScroller({ turns: [6], rails: [6] });
+    let clock = 0;
+    let firstDestinationClick = null;
+    const rail = destination.buttons.find((button) => button.aria);
+    const click = rail.click.bind(rail);
+    rail.click = () => {
+      firstDestinationClick ??= clock;
+      click();
+    };
+    mountSession(source.doc, "destination", destination.doc, () => clock >= readyAt);
+    const result = await jumpToTurn({
+      sessionId: "destination", currentSessionId: "source", turn: 6, openSession: () => true
+    }, {
+      document: source.doc, now: () => clock, sleep: async (ms) => { clock += ms; }
+    });
+    assert.equal(result.ok, true);
+    assert.equal(firstDestinationClick, readyAt);
+    assert.equal(clock - readyAt, 300, "已落位的轮次只需通过稳定性复检");
+    assert.equal(source.buttons.find((button) => button.aria).clicked, undefined);
+    assert.equal(source.scroller.scrollTop, 0);
+    assert.equal(source.doc.querySelector(turnSelector(6)).getAttribute(FLASH_ATTR), null);
+    assert.equal(destination.doc.querySelector(turnSelector(6)).getAttribute(FLASH_ATTR), "1");
+  }
+});
+
+test("jumpToTurn：目标会话一直未挂载时有界等待，且不在来源会话落位", async () => {
+  const { doc, buttons, scroller } = makeScroller({ turns: [6], rails: [6] });
+  let clock = 0;
+  const result = await jumpToTurn({
+    sessionId: "missing", currentSessionId: "source", turn: 6, openSession: () => true
+  }, {
+    document: doc, now: () => clock, sleep: async (ms) => { clock += ms; }, timeoutMs: 450
+  });
+  assert.equal(clock, 450);
+  assert.equal(result.reason, "session-not-ready");
+  assert.equal(buttons.find((button) => button.aria).clicked, undefined);
+  assert.equal(scroller.scrollTop, 0);
 });
 
 test("highlight / findTurnRailButton / findLoadEarlier：基础行为", () => {
@@ -494,6 +550,8 @@ test("locateTurn：目标本来就在视野内 ⇒ ok 且 moved=false（UI 会�
 
 test("jumpToTurn：同会话指针不再调用 openSession（跨会话才打开会话，B-68）", async () => {
   const { doc } = makeScroller({ turns: [1] });
+  const { doc: destination } = makeScroller({ turns: [1] });
+  mountSession(doc, "session-other", destination);
   let opened = 0;
   const sameSession = await jumpToTurn(
     { sessionId: "session-same", currentSessionId: "session-same", turn: 1, openSession: () => { opened += 1; return true; } },

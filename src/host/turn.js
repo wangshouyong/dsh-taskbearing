@@ -23,7 +23,7 @@ import { messageText } from "./session.js";
  * - **非活动**：纯读/检索/自查/交互/待办清单——读了不算做事；
  * - **未列出的工具一律按活动计**（保守：宁可多提醒，不漏提醒）。
  *
- * 清单变更必须同时升契约版本（schema-v2 §5.10「板面活动工具」）。
+ * 清单变更必须同时升契约版本（技术方案 §5.10「板面活动工具」）。
  */
 export const BOARD_INACTIVE_TOOLS = Object.freeze([
   "read",
@@ -119,7 +119,7 @@ export class TurnTracker {
       // 只收 source.kind === "user" 的真实用户消息；runtime-context / 技能清单 / 指令基线不算原话
       const sourceKind = event?.data?.source?.kind;
       if (sourceKind !== "user") return;
-      const text = messageText(event?.data?.message).trim();
+      const text = messageText(event.data.message ?? event.data).trim();
       if (!text) return;
       const entry = this.#entry(sessionId);
       entry.lastUser = {

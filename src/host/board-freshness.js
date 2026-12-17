@@ -64,7 +64,7 @@ export function boardFreshnessText({ turns, boardMtimeMs, sessionId, pendingComm
       const hh = String(at.getHours()).padStart(2, "0");
       const mm = String(at.getMinutes()).padStart(2, "0");
       lines.push(
-        `板面自 ${hh}:${mm} 起已有 ${activeTurns} 轮带工具活动但未落板。若本轮确实产生了板面变化（进度/新任务/裁决/详情/补录），结束前用 compass_* 落板；纯问答/纯阅读无需落板。`
+        `板面自 ${hh}:${mm} 起已有 ${activeTurns} 轮带工具活动但未落板。若本轮有进度、新任务、裁决、详情或补录，结束前用 compass_* 落板。已有需求或任务的追问及结论性答复用 compass_comment 记录。`
       );
     }
   }
@@ -93,12 +93,12 @@ export function boardFreshnessContext(input) {
     required: false,
     interpolate: false,
     text: () =>
-      boardFreshnessText({
+      [boardFreshnessText({
         turns: input.turns,
         boardMtimeMs: input.boardMtimeMs(),
         sessionId: input.sessionId,
         pendingComments: input.pendingComments ? input.pendingComments() : [],
         anchorMs: input.anchorMs ? input.anchorMs() : undefined
-      })
+      }), input.project?.()].filter(Boolean).join("\n")
   };
 }

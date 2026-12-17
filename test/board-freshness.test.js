@@ -37,7 +37,7 @@ test("boardFreshnessText：活动轮存在时给出机械提醒（时间 + 轮�
   assert.match(text, /09:05/);
   assert.match(text, /1 轮带工具活动/);
   assert.match(text, /compass_\*/);
-  assert.match(text, /纯问答\/纯阅读无需落板/);
+  assert.match(text, /已有需求或任务的追问及结论性答复用 compass_comment 记录/);
 });
 
 test("boardFreshnessContext：order 130、optional、不插值，text 同步返回且随缓存变化", () => {

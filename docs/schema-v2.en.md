@@ -1037,3 +1037,35 @@ Bundle format (JSON, UTF-8, single file):
 
 ---
 
+## 13 Project center: goals, rulings and task-chain review (v1.67)
+
+### 13.1 Data and versions
+
+- Each workspace has an optional `project.json`, defaulting to `{revision:0, goals:[], decisions:[], reviews:[]}`; a read does not create the file. Every write uses `Store.run`, revision checks, file-snapshot checks and atomic replacement.
+- `goals[]` entries are `{version,title,criteria,constraints,reason,decisionId,at}`. Explicit confirmation appends a version rather than overwriting history.
+- `decisions[]` uses increasing IDs such as `D-001` and stores key, title, scope, options, result, history, refs and optional goal/supersedes/supersededBy. Results include pending, approved, conditionally approved, rejected, deferred and verification requested.
+- `reviews[]` records goal version, task, current contribution, necessity of next work, the whole chain, evidence and the adjustment plan. The executing AI makes the direction judgement; the plugin never fabricates a healthy result.
+
+### 13.2 `compass_project` tool and permissions
+
+- `read`: read goals, rulings, references and reviews.
+- `propose`: propose a goal, goal version or ordinary option set. Matching keys in the same or ancestor/descendant scope are checked for pending and effective rulings to prevent duplicates.
+- `revise`: the AI edits an unresolved goal or proposal while preserving its ID, origin, history and `proposalHistory`; approved, rejected or superseded records cannot be edited.
+- `record`: the host accepts only a genuine new user message after the proposal and stores its verbatim text, basis, session and turn. Ordinary topics distinguish explicit choice, contextual assent and behavioural inference; inference does not authorise implementation. Chat approval of a goal requires an explicit choice.
+- `reuse`: an effective ruling may be referenced by applicable parent/child tasks in scope, never by out-of-scope tasks or obsolete records.
+- `review`: review current work, next work and the whole chain against the latest confirmed goal; a goal-change result must reference a pending goal proposal.
+- The UI route can only propose a goal or record an explicit user ruling; it cannot invoke the AI's record/reuse/review actions. A goal may be explicitly accepted in chat or through the optional panel action, but the AI cannot approve it itself.
+
+### 13.3 Desktop sidebar and traceability
+
+- There is one Compass right-sidebar entry. The root always renders the shared tabs "task board / project goals / user rulings"; navigation is not unmounted on a page switch.
+- Goal content tabs are "project goals / pending goals / direction review"; ruling content tabs are "pending / ruling history".
+- Goal and ruling rows reuse the task tree's `tree-row / row-dot / row-main / row-text / badge / row-detail-btn` and show only title, status and a detail button. Full fields, original text, references and optional forms live in the existing detail dialog; the optional form is collapsed by default.
+- Task details and handoff content reference the same ruling IDs and current-goal review. Traceability can locate a genuine session turn. Panel actions and chat records share one data source.
+
+### 13.4 Export, restore and compatibility
+
+- Workspace bundles add an optional `project` field; old bundles default to empty. Restore validates the full structure and requires an empty target board with no local project records. Project data is written atomically at the end of the transaction.
+- Bundles containing project data require this version or later for a complete restore; an older importer may ignore the new field and is not a complete migration path.
+- Existing workspaces need no migration. New host tools require a full DSH restart; disabling and re-enabling the plugin does not refresh host modules.
+

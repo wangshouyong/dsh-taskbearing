@@ -1,6 +1,7 @@
+import {readProject,validateProject} from './project.js';
 /**
  * 导出 / 导入（B-41 / A15）：任务板打包为单文件 bundle，可跨工作区/新环境还原。
- * 契约：docs/schema-v2.md §12.5。
+ * 契约：docs/dsh-compass 技术方案 v1.19 §12.5。
  *
  * 约束：
  * - 导出只读、不修改任何数据；包含 tree + baseline 原文 + 全部存在的详情/备注。
@@ -64,6 +65,7 @@ function countNodes(tree) {
 export async function buildBundle(store, options = {}) {
   const now = options.now ?? (() => new Date());
   return store.run(async () => {
+    const project = await readProject(store);
     const meta = await store.readMeta();
     const tree = await store.readTree();
     const { raw } = await store.readBaseline();
@@ -76,6 +78,7 @@ export async function buildBundle(store, options = {}) {
     }
     return {
       format: BUNDLE_FORMAT,
+      ...(project.revision ? {project} : {}),
       schema: BUNDLE_SCHEMA,
       exported_at: now().toISOString(),
       plugin_version: options.pluginVersion ?? store.pluginVersion,
@@ -233,6 +236,7 @@ export function validateBundle(bundle, options = {}) {
       name: typeof workspace.name === "string" ? workspace.name : null,
       original_path: typeof workspace.original_path === "string" ? workspace.original_path : null
     },
+    project: bundle.project === undefined ? null : validateProject(bundle.project),
     source_created_at: typeof meta.created_at === "string" ? meta.created_at : null,
     tree,
     baseline: { raw: baselineRaw, model },
@@ -293,7 +297,7 @@ export async function importBundle(store, bundle, options = {}) {
 
   return store.run(async () => {
     const target = await inspectTarget(store);
-    if (!target.empty) {
+    if (!target.empty || (await readProject(store)).revision) {
       fail(
         CODES.INVALID_ARG,
         "导入目标板非空：为避免半覆盖，只允许导入到空板（新工作区，或先清空当前工作区任务板数据）"
@@ -337,6 +341,7 @@ export async function importBundle(store, bundle, options = {}) {
         if (entry.note !== "") await store.writeNote(id, entry.note);
         if (entry.md !== "" || entry.note !== "") writtenDetails.push(id);
       }
+      if (normalized.project) await store._writeFileAtomic(path.join(store.dataDir,"project.json"), JSON.stringify(normalized.project,null,2)+"\n");
       return {
         imported: {
           nodes: countNodes(normalized.tree),

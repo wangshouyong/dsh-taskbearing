@@ -26,6 +26,7 @@ const ANCHOR_STABLE_MS = 180;
 const ANCHOR_TOLERANCE_PX = 4;
 /** 延迟渲染/分页时最多循环多少轮（防止 now 注入异常时死循环）。 */
 const MAX_LOCATE_ATTEMPTS = 40;
+const SESSION_READY_POLL_MS = 100;
 
 export function turnSelector(turn) {
   return `[${TURN_ATTR}="${Number(turn)}"]`;
@@ -270,25 +271,17 @@ export function conversationScope(doc, sessionId) {
  * **隐形镜像（sr-only/1x1）一律跳过**（B-74）。
  * @param {any} doc @param {any} target
  */
-export function findLiveChatScroller(doc, target = null, root = null) {
-  const candidates = [];
-  // 会话作用域内的滚动体优先（多面板时唯一的正确对象，B-77）
-  const scoped = root?.querySelector?.("[data-conversation-scroll]") ?? null;
-  if (scoped) candidates.push(scoped);
-  const direct = doc?.querySelector?.(CHAT_SCROLL_SELECTOR) ?? null;
-  if (direct) candidates.push(direct);
+export function findLiveChatScroller(doc, target = null, root = null, onlyInRoot = false) {
+  const scoped = root?.querySelector?.(CHAT_SCROLL_SELECTOR) ?? null;
+  const direct = onlyInRoot ? scoped : doc?.querySelector?.(CHAT_SCROLL_SELECTOR) ?? null;
+  const candidates = [scoped, direct];
   let node = target?.parentElement ?? null;
   while (node) {
     candidates.push(node);
+    if (onlyInRoot && node === root) break;
     node = node.parentElement ?? null;
   }
-  candidates.push(doc?.scrollingElement ?? doc?.documentElement ?? null);
-  if (direct) {
-    const inner = direct.querySelectorAll?.("*") ?? [];
-    for (const child of inner) {
-      if (Number(child.scrollHeight) > Number(child.clientHeight)) candidates.push(child);
-    }
-  }
+  if (!onlyInRoot) candidates.push(doc?.scrollingElement ?? doc?.documentElement ?? null);
   const seen = new Set();
   for (const el of candidates) {
     if (!el || seen.has(el)) continue;
@@ -298,6 +291,11 @@ export function findLiveChatScroller(doc, target = null, root = null) {
     if (Number(el.scrollHeight) <= Number(el.clientHeight)) continue;
     if (typeof el.clientHeight === "number" && el.clientHeight < 40) continue;
     if (isLiveScroller(el)) return el;
+  }
+  // 常规容器已经能滚时，无需遍历整棵消息 DOM 并读取每个节点的布局。
+  for (const el of direct?.querySelectorAll?.("*") ?? []) {
+    if (seen.has(el) || Number(el.clientHeight) < 40 || Number(el.scrollHeight) <= Number(el.clientHeight)) continue;
+    if (!isVisuallyHidden(el, doc) && isLiveScroller(el)) return el;
   }
   return null;
 }
@@ -411,7 +409,7 @@ export function forceRemeasure(scroller, doc = scroller?.ownerDocument) {
 export function readHostLoading(doc, root = null, turn = null) {
   const scope = root ?? doc;
   const content = scope?.querySelector?.("[data-conversation-content]") ?? doc?.querySelector?.("[data-conversation-content]") ?? null;
-  const phase = content?.getAttribute?.("data-content-phase") ?? "unknown";
+  const phase = root?.getAttribute?.("data-content-phase") ?? content?.getAttribute?.("data-content-phase") ?? "unknown";
   let older = "none";
   const buttons = Array.from(scope?.querySelectorAll?.("button") ?? doc?.querySelectorAll?.("button") ?? []);
   for (const button of buttons) {
@@ -464,6 +462,25 @@ export async function verifyVisible(target, scroller, sleep, tries = 3) {
   return false;
 }
 
+/** 已渲染轮次走宿主导轨时，落位稳定后即可结束等待。 */
+async function waitForRailLanding(target, getScroller, stillActive, sleep, waitMs) {
+  let previousTop = null;
+  let stableMs = 0;
+  const pollMs = 100;
+  for (let remaining = waitMs; remaining >= pollMs; remaining -= pollMs) {
+    await sleep(pollMs);
+    if (!stillActive()) return false;
+    const scroller = getScroller();
+    const top = isRenderable(target) && isVisibleInScroller(target, scroller) ? Number(scroller.scrollTop ?? 0) : null;
+    stableMs = top !== null && previousTop !== null && Math.abs(top - previousTop) <= ANCHOR_TOLERANCE_PX
+      ? stableMs + pollMs
+      : 0;
+    if (stableMs >= ANCHOR_STABLE_MS) return true;
+    previousTop = top;
+  }
+  return false;
+}
+
 /** 目标是否真的被渲染出来（延迟渲染/历史加载中会有 rect 但尺寸为 0，或藏在 hidden/aria-hidden 容器里）。 */
 export function isRenderable(el) {
   if (!el) return false;
@@ -511,7 +528,8 @@ export async function locateTurn(turn, options = {}) {
   const doc = options.document ?? (typeof document === "undefined" ? null : document);
   if (!doc) return { ok: false, reason: "no-document", pages: 0 };
   // 多会话面板同时挂载时，只在「当前会话」的会话根里找目标与滚动体（B-77）
-  const root = conversationScope(doc, options.conversationSessionId);
+  let root = conversationScope(doc, options.conversationSessionId);
+  const requireSessionScope = options.requireSessionScope === true;
   const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? (() => Date.now());
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 20000;
@@ -520,6 +538,8 @@ export async function locateTurn(turn, options = {}) {
   let pages = 0;
   let sawUnrendered = false;
   let attempts = 0;
+  let sessionWaits = 0;
+  let waitingForSession = false;
   // 诊断（B-73）：失败时把「跟随状态 / 选中的容器 / 导轨有无 / 目标尺寸 / scrollTop 前后」带进文案，
   // 让真机一次失败就能定位到阶段，而不是靠猜时序。
   const diag = {
@@ -536,6 +556,19 @@ export async function locateTurn(turn, options = {}) {
     nodes: null
   };
   while (now() <= deadline) {
+    if (requireSessionScope) {
+      root = conversationScope(doc, options.conversationSessionId);
+      waitingForSession = !root || !isRenderable(root);
+      if (waitingForSession) {
+        const remaining = deadline - now();
+        if (remaining <= 0 || sessionWaits >= Math.ceil(timeoutMs / SESSION_READY_POLL_MS)) break;
+        sessionWaits += 1;
+        await sleep(Math.min(SESSION_READY_POLL_MS, remaining));
+        continue;
+      }
+    }
+    const controls = requireSessionScope ? root : doc;
+    const liveScroller = (target) => findLiveChatScroller(doc, target, root, requireSessionScope);
     attempts += 1;
     if (attempts > MAX_LOCATE_ATTEMPTS) break;
     // 同一个 turn 可能命中多个节点（真机里有一个 sr-only 的隐形镜像），只认「可见且已渲染」的那个（B-74）
@@ -547,7 +580,7 @@ export async function locateTurn(turn, options = {}) {
     }
     // B-83：会话作用域可能定位错（例如宿主没在根上打 data-conversation-session，或当前会话根是另一个面板）——
     // 作用域内找不到时退回全文档找，挑「可见且所属滚动体也可见」的那个，并把根状态写进诊断。
-    if (nodes.length === 0 && root) {
+    if (nodes.length === 0 && root && !requireSessionScope) {
       const wide = Array.from(doc.querySelectorAll?.(turnSelector(turn)) ?? []);
       const viable = wide.filter((node) => !isVisuallyHidden(node, doc) && isRenderable(node));
       if (viable.length > 0) {
@@ -572,14 +605,14 @@ export async function locateTurn(turn, options = {}) {
     // 这时「滚到它」必然失败；正确做法是像「未渲染」一样去触发宿主加载，而不是报锚定拦截。
     if (!target && anyTurn) {
       sawUnrendered = true;
-      const rail = findTurnRailButton(doc, turn);
+      const rail = findTurnRailButton(controls, turn);
       if (rail) {
         rail.click();
         pages += 1;
         await sleep(Math.max(pageWaitMs, 900));
         continue;
       }
-      const button = findLoadEarlier(doc);
+      const button = findLoadEarlier(controls);
       if (button) {
         button.click();
         pages += 1;
@@ -587,7 +620,7 @@ export async function locateTurn(turn, options = {}) {
         continue;
       }
       // 没有加载控件：轻推一下滚动，触发宿主懒渲染（等价于用户手动上滚几下）
-      const scroller = findLiveChatScroller(doc, anyTurn, root) ?? findChatScroller(doc);
+      const scroller = liveScroller(anyTurn) ?? findChatScroller(controls);
       const before = Number(scroller?.scrollTop ?? 0);
       if (scroller && !isVisuallyHidden(scroller, doc)) {
         try {
@@ -601,18 +634,24 @@ export async function locateTurn(turn, options = {}) {
       continue;
     }
     if (target) {
-      const live = findLiveChatScroller(doc, target, root);
-      const scrollerNow = live ?? findChatScroller(doc);
-      // 导轨可能还没挂载：先派发一次 pointermove 让宿主把轮次导航渲染出来（B-76）
-      wakeTurnRail(scrollerNow, doc);
-      await sleep(120);
-      const rail = findTurnRailButton(doc, turn);
+      const live = liveScroller(target);
+      const viewport = requireSessionScope ? root.querySelector?.(CHAT_SCROLL_SELECTOR) : null;
+      const scrollerNow = live ?? findChatScroller(controls) ?? (isRenderable(viewport) ? viewport : null);
+      if (requireSessionScope && !scrollerNow) {
+        await sleep(SESSION_READY_POLL_MS);
+        continue;
+      }
+      let rail = findTurnRailButton(controls, turn);
+      if (!rail && wakeTurnRail(scrollerNow, doc)) {
+        await sleep(120);
+        rail = findTurnRailButton(controls, turn);
+      }
       const box = target.getBoundingClientRect?.();
       diag.scroller = scrollerName(scrollerNow);
       diag.rail = rail ? "有" : "无";
       diag.rect = box ? `${Math.round(Number(box.width ?? 0))}x${Math.round(Number(box.height ?? 0))}` : "无";
       diag.candidates = `${nodes.length}/${nodes.filter((node) => !isVisuallyHidden(node, doc) && isRenderable(node)).length}`;
-      diag.following = isFollowingTail(doc);
+      diag.following = isFollowingTail(controls);
       diag.before = Number(scrollerNow?.scrollTop ?? 0);
       // B-81：把「目标在内容里的绝对位置」与「可滚上限 max」一起记下来——
       // 若 absY > max，说明目标超出当前可滚范围（宿主还没把它纳入列表/测量），这跟社区那些
@@ -624,70 +663,64 @@ export async function locateTurn(turn, options = {}) {
       diag.over = absY === null ? null : Math.round(absY - maxScroll);
       // 宿主导航优先（B-85）：目标当前不可见、且宿主已经知道这一轮（rail 有 mark）时，
       // 让宿主自己跳——它负责 pauseFollowing / 加载 / 落位，比我们在外面滚可靠。
-      const hostState = readHostLoading(doc, root, turn);
+      const hostState = readHostLoading(controls, root, turn);
       diag.host = `${hostState.phase}/${hostState.older}/${hostState.rail}`;
-      const visibleNow = isVisibleInScroller(target, findChatScroller(doc) ?? scrollerNow);
-      let railTried = false;
-      if (rail && !visibleNow) {
-        rail.click();
-        railTried = true;
+      const visibleNow = isVisibleInScroller(target, scrollerNow);
+      const targetStillActive = () => !requireSessionScope || (
+        target.isConnected !== false && conversationScope(doc, options.conversationSessionId) === root && isRenderable(root)
+      );
+      if (!targetStillActive()) continue;
+      const followRail = async (button) => {
+        button.click();
         pages += 1;
-        await sleep(Math.max(pageWaitMs, 900));
-        const after = findLiveChatScroller(doc, target, root) ?? scrollerNow;
-        diag.after = Number(after?.scrollTop ?? 0);
-        if (await verifyVisible(target, after, sleep, 12)) {
-          highlight(target, doc, options.highlightMs ?? 3000);
-          return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: true };
-        }
+        let viewport = scrollerNow;
+        const landed = await waitForRailLanding(target, () => {
+          if (!viewport || viewport.isConnected === false) viewport = liveScroller(target) ?? findChatScroller(controls);
+          return viewport;
+        }, targetStillActive, sleep, Math.max(pageWaitMs, 900) + 2400);
+        diag.after = Number(viewport?.scrollTop ?? 0);
+        if (!landed) return null;
+        highlight(target, doc, options.highlightMs ?? 3000);
+        return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: true };
+      };
+      if (rail && (!visibleNow || diag.following)) {
+        const result = await followRail(rail);
+        if (result) return result;
+        if (!targetStillActive()) continue;
+        if (diag.following && visibleNow) return { ok: false, reason: "turn-blocked", pages, turn: Number(turn), diag };
       }
-      // 宿主跟随底部时，程序化滚动会被拉回；这时优先走宿主自己的轮次导航（它会 pauseFollowing + 保留锚点）
-      if (diag.following && rail && !railTried) {
-        rail.click();
-        pages += 1;
-        await sleep(Math.max(pageWaitMs, 900));
-        const after = findLiveChatScroller(doc, target, root) ?? scrollerNow;
-        diag.after = Number(after?.scrollTop ?? 0);
-        // 宿主导航要「加载 + 落位」，多给几轮验收；只验收，绝不重滚
-        if (await verifyVisible(target, after, sleep, 12)) {
-          highlight(target, doc, options.highlightMs ?? 3000);
-          return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: true };
-        }
-        return { ok: false, reason: "turn-blocked", pages, turn: Number(turn), diag };
-      }
+      if (!targetStillActive()) continue;
       const first = await scrollAndCheck(doc, target, scrollerNow, sleep);
+      if (!targetStillActive()) continue;
       highlight(target, doc, options.highlightMs ?? 3000);
-      diag.after = Number((findLiveChatScroller(doc, target, root) ?? scrollerNow)?.scrollTop ?? 0);
+      diag.after = Number((liveScroller(target) ?? scrollerNow)?.scrollTop ?? 0);
       if (first.ok) {
         return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll", moved: first.moved };
       }
       // 容器「活着但滚不动」（真机：scrollTop 写了不生效、前后一模一样）⇒ 说明滚动被宿主列表接管，
       // 别再来回硬滚；改用宿主的轮次导航 / 历史加载（B-76）
       const stuck = diag.before === diag.after;
-      let railNow = rail ?? findTurnRailButton(doc, turn);
+      let railNow = rail ?? findTurnRailButton(controls, turn);
       for (let attempt = 0; attempt < (stuck ? 6 : 1) && !railNow; attempt += 1) {
-        const more = findLoadEarlier(doc);
+        const more = findLoadEarlier(controls);
         if (!more) break;
         more.click();
         pages += 1;
         await sleep(Math.max(pageWaitMs, 900));
-        railNow = findTurnRailButton(doc, turn);
+        railNow = findTurnRailButton(controls, turn);
       }
+      if (!targetStillActive()) continue;
       if (railNow) {
-        railNow.click();
-        pages += 1;
-        await sleep(Math.max(pageWaitMs, 900));
-        const scrollerAfterRail = findLiveChatScroller(doc, target, root) ?? findChatScroller(doc);
-        diag.after = Number(scrollerAfterRail?.scrollTop ?? 0);
-        if (await verifyVisible(target, scrollerAfterRail, sleep, 12)) {
-          highlight(target, doc, options.highlightMs ?? 3000);
-          return { ok: true, reason: "located", pages, turn: Number(turn), via: "rail", moved: true };
-        }
+        const result = await followRail(railNow);
+        if (result) return result;
+        if (!targetStillActive()) continue;
       }
       if (!stuck) {
         // 容器能滚但目标仍进不去：允许最后补一次滚动（非「滚不动」情形）
-        const second = await scrollAndCheck(doc, target, findLiveChatScroller(doc, target, root) ?? scrollerNow, sleep);
+        const second = await scrollAndCheck(doc, target, liveScroller(target) ?? scrollerNow, sleep);
+        if (!targetStillActive()) continue;
         highlight(target, doc, options.highlightMs ?? 3000);
-        diag.after = Number((findLiveChatScroller(doc, target, root) ?? scrollerNow)?.scrollTop ?? 0);
+        diag.after = Number((liveScroller(target) ?? scrollerNow)?.scrollTop ?? 0);
         if (second.ok) {
           return { ok: true, reason: "located", pages, turn: Number(turn), via: "scroll", moved: second.moved || first.moved };
         }
@@ -699,7 +732,7 @@ export async function locateTurn(turn, options = {}) {
         if (nudges <= 8) {
           // 目标绝对位置超出可滚上限（absY > max）⇒ 宿主还没把它纳入可滚范围，
           // 唯一出路是让宿主加载更多历史：先点「加载更早」，没有按钮再退回「往上滚一屏」触发自动加载（B-81）
-          const moreBtn = findLoadEarlier(doc);
+          const moreBtn = findLoadEarlier(controls);
           if (diag.over !== null && diag.over > 0 && moreBtn) {
             moreBtn.click();
             pages += 1;
@@ -716,7 +749,7 @@ export async function locateTurn(turn, options = {}) {
           } catch {
             // 忽略：下一轮继续判定
           }
-          const more = findLoadEarlier(doc);
+          const more = findLoadEarlier(controls);
           if (more) {
             more.click();
             pages += 1;
@@ -736,14 +769,14 @@ export async function locateTurn(turn, options = {}) {
       };
     }
     // 目标未渲染：优先点宿主轮次导轨（它会自动加载历史），再退化到「加载更早」
-    const rail = findTurnRailButton(doc, turn);
+    const rail = findTurnRailButton(controls, turn);
     if (rail) {
       rail.click();
       pages += 1;
       await sleep(Math.max(pageWaitMs, 900));
       continue;
     }
-    const button = findLoadEarlier(doc);
+    const button = findLoadEarlier(controls);
     if (button) {
       button.click();
       pages += 1;
@@ -752,6 +785,7 @@ export async function locateTurn(turn, options = {}) {
     }
     await sleep(300);
   }
+  if (waitingForSession) return { ok: false, reason: "session-not-ready", pages, turn: Number(turn) };
   const hostState = readHostLoading(doc, root, turn);
   diag.host = `${hostState.phase}/${hostState.older}/${hostState.rail}`;
   return {
@@ -773,7 +807,8 @@ export async function jumpToTurn(target = {}, options = {}) {
   if (!Number.isInteger(turn) || turn < 1) return { ok: false, reason: "no-turn", pages: 0 };
   const pointerSessionId = typeof target.sessionId === "string" ? target.sessionId : "";
   const currentSessionId = typeof target.currentSessionId === "string" ? target.currentSessionId : null;
-  if (pointerSessionId && pointerSessionId !== currentSessionId) {
+  const switchingSession = Boolean(pointerSessionId && pointerSessionId !== currentSessionId);
+  if (switchingSession) {
     if (typeof target.openSession !== "function") return { ok: false, reason: "unsupported", pages: 0 };
     let opened = true;
     try {
@@ -782,10 +817,12 @@ export async function jumpToTurn(target = {}, options = {}) {
       opened = false;
     }
     if (opened === false) return { ok: false, reason: "open-failed", pages: 0 };
-    const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-    await sleep(Number.isFinite(options.openWaitMs) ? options.openWaitMs : 1200);
   }
-  return locateTurn(turn, { ...options, conversationSessionId: currentSessionId });
+  return locateTurn(turn, {
+    ...options,
+    conversationSessionId: pointerSessionId || currentSessionId,
+    requireSessionScope: switchingSession
+  });
 }
 
 /**
@@ -843,6 +880,7 @@ export function describeJumpStatus(result, plan) {
   const meta = plan?.meta ?? null;
   const target = Number.isInteger(plan?.targetTurn) ? plan.targetTurn : null;
   const requested = Number.isInteger(meta?.requested_turn) ? meta.requested_turn : null;
+  if (result?.reason === "session-not-ready") return "目标会话尚未显示，请等会话打开后再试";
   if (plan?.reason === "lookup-failed") {
     if (result?.ok) return `已定位第 ${target ?? result?.turn ?? "?"} 轮（宿主未提供轮次核验，高亮约 3 秒）`;
     return `已打开会话，但未能定位第 ${target ?? requested ?? "?"} 轮`;

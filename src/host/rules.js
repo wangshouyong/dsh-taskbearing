@@ -1,6 +1,6 @@
 /**
  * 全局规则文件（$DSH_HOME/AGENTS.md）里的 dsh-compass 标记区块：安装 / 升级 / 移除。
- * 设计契约：docs/schema-v2.md §7。
+ * 设计契约：docs/dsh-compass 技术方案 v1.35 §7。
  *
  * 约束：
  * - 只动 <!-- dsh-compass:begin --> 与 <!-- dsh-compass:end --> 之间的内容；
@@ -24,8 +24,12 @@ import { CODES, CompassError } from "../core/errors.js";
 export const RULE_BEGIN = "<!-- dsh-compass:begin -->";
 export const RULE_END = "<!-- dsh-compass:end -->";
 
-/** 规则区块正文（与方案 §7.2 保持逐字一致；升级时整块替换，不堆叠）。 */
+/** 全局规则的安装模板。升级时整块替换。 */
 export const RULE_BODY = `每轮结束前自查：先调 compass_status；这轮只要做了会改变板面的事（进度、新任务、裁决、详情、补录），就用 compass_update/compass_plan 落板并同步写 detail；turns_since_board_update>0 时按规则补录；确认什么都没变才忽略。
+
+**任务问答（compass_comment）**：用户在聊天中追问已有需求或任务，或 AI 给出结论性答复时，本轮结束前调用 compass_comment 写到对应节点，注明用户追问要点及本轮答复。面板已记录的追问只追加答复，用 reply_to 关联。与板上节点无关的问答无需落板。
+
+重要提议、规划或延伸任务链前用 compass_project 核对目标、复用裁决并审查方向。
 
 补充规则（9 条；写入格式细则由插件报错兜底，不写在这里）：
 1. 确认即落板：确认要做的就写板，不以「是否开工」为前提；排期排在当前主线之后的，落执行线「未开始」+ 裁决线「待裁决」，并用 after/before 指定它相对当前进行中任务的位置；只有仍在开放讨论、尚未确认要做的事才不写板。新需求先 compass_require 落需求与原话再拆任务；开工前建完整任务树（含未开始），执行中逐步推进，不等到做完才补记。
@@ -64,7 +68,6 @@ export function locateRuleBlock(text) {
  * @returns {Promise<{status: "installed"|"updated"|"unchanged", path: string}>}
  */
 export async function installRuleBlock(rulesPath, options = {}) {
-  const block = options.block ?? buildRuleBlock();
   const original = await readText(rulesPath);
   const located = locateRuleBlock(original);
 
@@ -74,6 +77,8 @@ export async function installRuleBlock(rulesPath, options = {}) {
       "规则文件中的 dsh-compass 标记区块不完整（begin/end 只有其一），拒绝自动修改；请人工修复后再试"
     );
   }
+
+  const block = options.block ?? buildRuleBlock();
 
   let next;
   let status;

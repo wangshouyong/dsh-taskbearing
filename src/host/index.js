@@ -1,7 +1,7 @@
 /**
- * DSH 宿主入口（host facet）：注册七个 compass_* 工具，注入会话上下文、原话与轮次，初始化时写全局规则区块。
+ * DSH 宿主入口（host facet）：注册 compass_* 工具，注入会话上下文、原话与轮次，初始化时写全局规则区块。
  *
- * 设计契约：docs/schema-v2.md §3、§5、§7、§11。
+ * 设计契约：docs/dsh-compass 技术方案 v1.5 §3、§5、§7、§11。
  * 平台依据（SPIKE 实测）：
  *   - execute(args, exec) 的 exec.agent.session.header = { id, cwd, ... }（SP-1）
  *   - session.deriveMessages() 可读会话原文，user 消息含机器注入块需剥离（SP-8，见 session.js）
@@ -11,6 +11,8 @@
  * 测试钩子：环境变量 `DSH_COMPASS_HOME` 覆盖数据根与规则文件所在目录（E2E 用临时目录，避免污染真实 $DSH_HOME）。
  */
 
+import { projectRule, projectHint, projectParameters, runProject } from './project.js';
+import { readProject } from '../core/project.js';
 import os from "node:os";
 import path from "node:path";
 
@@ -40,7 +42,7 @@ const OUTPUT_SCHEMA = {
   required: ["text"]
 };
 
-const PKG_VERSION = "0.1.0";
+const PKG_VERSION = "0.3.0";
 
 /** 数据根：默认 $DSH_HOME，测试可用 DSH_COMPASS_HOME 覆盖。 */
 export function compassHome() {
@@ -108,6 +110,10 @@ async function refreshBoardMtime(deps, cwd) {
   const store = storeFor(deps.stores, key);
   const mtimeMs = await readBoardMtime(store);
   deps.boardMtime.set(key, mtimeMs);
+  if (deps.projects && mtimeMs > 0) {
+    try { deps.projects.set(key,projectHint(await readProject(store))); }
+    catch (err) { deps.projects.set(key,'项目中心读取失败，请调用 compass_project read 核对。'); console.warn('[compass]',err.message); }
+  } else deps.projects?.delete(key);
   // v1.58 /〔B-86e〕：待回复列表一并进缓存（provider 必须同步，只能读缓存）。
   // 板面未初始化 / 读取失败 ⇒ 空数组（不提示，不臆造）。
   if (deps.pendingComments instanceof Map) {
@@ -423,6 +429,15 @@ export function createToolDefinitions(deps) {
       execute: wrap(async ({ compass }, args) => compass.move(args))
     },
 
+    compass_project: {
+      description: projectRule + ' propose 提交 key/title/scope/options，目标另附 goal。revise 传 id/title/goal 修正尚未裁决的提案，不改变已生效目标。record 传 id/result/basis，由宿主取真实回复；目标须明确选择，不得由 AI 批准。reuse 传 id/taskId/reason。review 传 version/taskId/status/current/next/chain/reason/plan。',
+      parameters: projectParameters,
+      execute: wrap(async ({ store, sessionId, turn }, args) => {
+        const user = deps.turns.lastUser(sessionId);
+        return runProject(store, args, { ui:false, session:sessionId, turn, quote:user?.text, at:user?.at });
+      })
+    },
+
     compass_status: {
       description:
         "只读自查（B-32 / B-64）：返回板面最后写入时间、自那之后开始的全部轮次数、**有板面活动（非只读工具）的轮次数**与活动工具调用数（纯机械计数）。turns_with_activity_since_board_update>0 说明板面可能落后，按规则落板/补录；turns_since_board_update 含纯问答轮，仅作参考。",
@@ -500,6 +515,7 @@ export function apply(ctx) {
     sessionsRoot: sessionsRootOf(dshHome()),
     fallbackTurns: new Map(),
     // v1.38 / B-64：板面 mtime 缓存（agent 作用域 runtime context provider 同步读取）
+    projects: new Map(),
     boardMtime: new Map(),
     // v1.58 / B-86e：待回复节点缓存（同上，同步 provider 只能读缓存）
     pendingComments: new Map(),
@@ -544,6 +560,7 @@ export function apply(ctx) {
               sessionId,
               boardMtimeMs: () => deps.boardMtime.get(key) ?? 0,
               pendingComments: () => deps.pendingComments?.get(key) ?? [],
+              project: () => deps.projects.get(key),
               anchorMs: () => deps.lastStateAt?.get(key) ?? 0
             })
           ),
@@ -623,6 +640,8 @@ export function apply(ctx) {
   ctx.inject?.(["webServer"], (sub) => {
     if (typeof sub.webServer?.register === "function") {
       registerCompassRoutes(sub.webServer, {
+        stores: deps.stores,
+        projectChanged: (cwd,state) => deps.projects.set(workspaceKey(cwd),projectHint(state)),
         storageRoot: storageRoot(),
         pluginVersion: PKG_VERSION,
         rulesPath: rulesFilePath(),

@@ -65,6 +65,22 @@ test("install：升级替换区块内内容，不堆叠", async (t) => {
   assert.ok(text.trimEnd().endsWith("尾巴"));
 });
 
+test("install：旧版升级后，问答规则在标记区块内且重复初始化不移除", async (t) => {
+  const file = await tempRules(t);
+  const currentBlock = buildRuleBlock();
+  const discussionRule = currentBlock.match(/\n\n\*\*任务问答（compass_comment）\*\*：[^\n]+(?=\n\n)/)?.[0];
+  assert.ok(discussionRule, "任务问答需要是独立段落，并有可见的工具名");
+  const oldBlock = currentBlock.replace(discussionRule, "");
+  const userRules = "# 用户规则\n\n";
+  await fs.writeFile(file, `${userRules}${oldBlock}\n`, "utf8");
+
+  assert.equal((await installRuleBlock(file)).status, "updated");
+  const installed = `${userRules}${currentBlock}\n`;
+  assert.equal(await fs.readFile(file, "utf8"), installed);
+  assert.equal((await installRuleBlock(file)).status, "unchanged");
+  assert.equal(await fs.readFile(file, "utf8"), installed);
+});
+
 test("install：标记残缺 → 拒绝自动修改（E_STORE_CORRUPT）", async (t) => {
   const file = await tempRules(t);
   await fs.writeFile(file, `# 用户规则\n${RULE_BEGIN}\n只有开始\n`, "utf8");

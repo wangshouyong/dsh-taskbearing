@@ -31,6 +31,7 @@ const SUMMARY = "验收范围：该节点下全部任务\n完成结论：已完�
  */
 const TIMING_SCENARIOS = [
   { id: "每轮自查", rule: 0, keywords: ["compass_status", "落板"] },
+  { id: "已落板节点的聊天追问和结论性答复", rule: 0, keywords: ["本轮结束前调用 compass_comment", "追问要点", "结论性答复", "reply_to", "与板上节点无关"] },
   { id: "确认即落板（含排期靠后）", rule: 1, keywords: ["确认即落板", "不以「是否开工」为前提", "排期排在当前主线之后", "落执行线「未开始」", "after/before", "完整任务树"] },
   { id: "新需求先落需求", rule: 1, keywords: ["compass_require"] },
   { id: "层级从属", rule: 2, keywords: ["层级按从属组织", "compass_move"] },

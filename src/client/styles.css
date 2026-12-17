@@ -1085,3 +1085,67 @@
   white-space: nowrap;
 }
 .dsh-compass-portal .pointer-row .comment-badge { margin-left: 0; flex: none; }
+
+/* ---------- 项目中心：与任务树共用桌面侧栏（v1.66） ---------- */
+.dsh-compass-root .compass-main-tabs { padding-bottom: 0; border-bottom: 0; }
+.dsh-compass-root .project-navigation .view-tab { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.dsh-compass-root .project-navigation .nav-count {
+  min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--compass-secondary);
+  color: var(--compass-muted); font-size: 10px; line-height: 16px; font-variant-numeric: tabular-nums;
+}
+.dsh-compass-root .project-navigation .view-tab.on .nav-count { background: var(--compass-active); color: var(--compass-fg); }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-tree { padding: 12px 14px 20px; overflow-wrap: anywhere; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-content { min-width: 0; margin: 0; padding: 0; border: 0; line-height: 1.65; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-section + .pc-section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--compass-border); }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-section h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.dsh-compass-root .pc-section-tabs { margin-bottom: 10px; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-section .pc-subheading { margin-top: 18px; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-context { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--compass-muted); font-size: 12px; }
+.dsh-compass-root .decision-filter {
+  width: 76px; min-width: 0; padding: 4px 3px; border: 1px solid transparent; border-radius: var(--compass-radius-sm);
+  color: var(--compass-muted); background: var(--compass-secondary); font-size: 11px;
+}
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-line { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; margin: 7px 0; white-space: pre-wrap; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-line > span,
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-hint { font-size: 12px; color: var(--compass-muted); }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-line > div { min-width: 0; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-item { padding: 12px 0; border-top: 1px solid var(--compass-border); }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-item.pc-selected { box-shadow: inset 2px 0 0 var(--compass-accent); padding-left: 8px; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-item-head strong { min-width: 0; font-size: 13px; font-weight: 600; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-goal-title { margin: 2px 0 10px; font-size: 14px; font-weight: 600; line-height: 1.55; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-confirm { margin-top: 12px; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-confirm .pc-actions { align-items: center; gap: 10px; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-confirm .link-btn { font-size: 12px; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-options { margin: 8px 0; padding-left: 24px; white-space: pre-wrap; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-options li { padding: 3px 0; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-editor { margin-top: 10px; padding: 10px; background: var(--compass-secondary); border-radius: var(--compass-radius); }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-editor > label { display: block; margin-top: 8px; font-size: 12px; color: var(--compass-muted); }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-editor > label:first-child { margin-top: 0; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-editor :is(input, select, textarea) {
+  display: block; box-sizing: border-box; width: 100%; min-width: 0; margin-top: 4px; padding: 6px 8px;
+  color: var(--compass-fg); background: var(--compass-card); font: inherit; resize: vertical;
+  border: 1px solid var(--compass-border-strong); border-radius: var(--compass-radius-sm);
+}
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-editor > .btn { margin-top: 10px; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-history { margin-top: 12px; }
+:where(.dsh-compass-root, .dsh-compass-portal) :is(.pc-content, .pc-trace) summary { cursor: pointer; padding: 6px 0; color: var(--compass-accent-strong); }
+:where(.dsh-compass-root, .dsh-compass-portal) :is(.pc-content, .pc-trace) .link-btn { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-record { margin: 8px 0; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-message { margin-bottom: 6px; padding: 7px 9px; overflow-wrap: anywhere; background: var(--compass-secondary); border-radius: var(--compass-radius-sm); }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-warning { color: var(--compass-amber); font-weight: 500; }
+:where(.dsh-compass-root, .dsh-compass-portal) .pc-content:disabled { opacity: .75; }
+.dsh-compass-portal .pc-trace { overflow-wrap: anywhere; max-height: 35vh; overflow: auto; flex: none; }
+.dsh-compass-portal .pc-trace summary { cursor: pointer; padding: 6px 0; color: var(--compass-accent-strong); }
+.dsh-compass-portal .pc-trace .link-btn { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.dsh-compass-root .pc-list-row .row-main { cursor: default; }
+.dsh-compass-root .pc-list-row .pc-row-detail { opacity: 1; color: var(--compass-accent); flex: none; }
+.dsh-compass-portal .pc-detail { padding: 0; border-top: 0; }
+.dsh-compass-portal .pc-detail summary { cursor: pointer; padding: 6px 0; color: var(--compass-accent-strong); }
+.dsh-compass-portal .pc-detail .link-btn { white-space: normal; overflow-wrap: anywhere; }
+@container compass (max-width: 300px) {
+  :where(.dsh-compass-root, .dsh-compass-portal) .pc-tree { padding-inline: 9px; }
+  :where(.dsh-compass-root, .dsh-compass-portal) .pc-line { grid-template-columns: 56px minmax(0, 1fr); gap: 6px; }
+  :where(.dsh-compass-root, .dsh-compass-portal) .pc-item-head { flex-wrap: wrap; }
+}

@@ -277,7 +277,7 @@ The plugin never auto-summarises (that is the AI's judgement) and never "compres
 ## 11. Boundaries and non-goals
 
 - Does not judge completeness, coverage or whether a conflict is real — judgement belongs to the AI/user;
-- Does not send per-turn reminders or auto-inject context into sessions;
+- Does not treat project data or UI state as user instructions; necessary project summaries are data for AI review, while authority still comes from genuine user replies or explicit panel actions;
 - Does not do real-time multi-user collaboration or diff merging (notes are last-writer-wins);
 - Does not do a global timeline, workspace switching, drag-and-drop ordering or task deletion;
 - Does not generate semantic summaries ("one-line plain language" is written by the AI);
@@ -331,3 +331,13 @@ The plugin never auto-summarises (that is the AI's judgement) and never "compres
 | **Ancestor-chain summary** | When writing any detail, the parent task, grandparent and requirement must be updated with the same three-section summary in the same call (missing one rejects the write). |
 | **Stale chain** | The mechanical fact that a child's detail is newer than its ancestors, i.e. the parent chain did not follow; `compass_status.health` lists them. |
 | **Subagent session** | A subagent's session (bare UUID); traceability can jump to the corresponding turn of its parent session, but it cannot be opened directly in the chat area. |
+
+---
+
+## 14. Project center: goal evolution, ruling reuse and direction review
+
+- **Goals belong to the user**: the AI can read, propose and revise pending goals; an effective goal can only be superseded by a new version after explicit user approval. Goals may become clearer through discussion, but the AI may not lower a goal to fit the current implementation.
+- **Rulings happen primarily in chat**: the AI presents a clear question and the user responds naturally; the plugin stores the genuine wording, basis, session and turn. The panel offers reading and optional fallback actions, never mandatory clicking merely to create a record.
+- **One ruling, many task references**: reuse a ruling when its scope and premises still apply instead of asking again. A changed decision appends a record and preserves the old evidence.
+- **Review the whole chain, not only the current step**: against the latest goal, the AI reviews current work, next work and the entire route for runaway derivation, drift and better paths. The plugin records the judgement and plan rather than presenting mechanical checks as semantic review.
+- **Lists carry direction; details carry evidence**: goal versions and pending/historical rulings use the task-list visual language. Full content appears only in the detail dialog. Both primary navigation and content groups use fixed tabs rather than a second application.
